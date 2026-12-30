@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, Injectable, Module, NotFoundException, OnModuleInit, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, Injectable, Logger, Module, NotFoundException, OnModuleInit, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { ApiCookieAuth, ApiOperation, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayUnique, IsArray, IsIn, IsInt, IsString, IsUUID, Matches, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
@@ -8,6 +8,7 @@ import { Connection, Types } from 'mongoose';
 import type { Request } from 'express';
 import { AuthModule } from '../auth/auth.module';
 import { AuthService } from '../auth/auth.service';
+import type { NotificationRecord } from '../notifications/notification-store';
 import { getConfig } from '../config';
 
 class ListFields {
@@ -114,6 +115,25 @@ class ListsService implements OnModuleInit {
     if (!row || (row.ownerId.toString() !== owner && (row.visibility !== 'friends' || !(await this.friends(owner)).some(id => id.equals(row.ownerId))))) throw new NotFoundException('Lista privada ou não encontrada.');
     return this.result(owner, row);
   }
+  private async notifyShare(row: List) {
+    if (row.visibility !== 'friends') return;
+    const senderId = row.ownerId.toString();
+    try {
+      const recipients = (await this.friends(senderId)).filter(id => !id.equals(row.ownerId));
+      if (!recipients.length) return;
+      // Um aviso por destinatário e lista. Compartilhar novamente renova o aviso sem acumular cópias.
+      await this.db.collection<NotificationRecord>('user_notifications').bulkWrite(recipients.map(ownerId => ({
+        updateOne: {
+          filter: { ownerId, kind: 'list-shared' as const, sourceId: row._id.toString() },
+          update: { $set: { senderId, createdAt: row.updatedAt }, $unset: { readAt: '' as const } },
+          upsert: true,
+        },
+      })), { ordered: false });
+    } catch {
+      // A lista já foi gravada. Uma falha no sino não deve induzir o dono a repetir a edição.
+      Logger.warn('Falha ao notificar amigos sobre o compartilhamento de lista.', ListsService.name);
+    }
+  }
   async create(owner: string, dto: CreateList) {
     const ownerId = this.id(owner);
     const prior = await this.rows().findOne({ ownerId, requestId: dto.requestId });
@@ -128,6 +148,7 @@ class ListsService implements OnModuleInit {
       if (!saved || !same(saved)) throw new ConflictException('Este envio já criou outra lista.');
       return this.result(owner, saved);
     }
+    await this.notifyShare(row);
     return this.result(owner, row);
   }
   async edit(owner: string, id: string, dto: EditList) {
@@ -140,6 +161,8 @@ class ListsService implements OnModuleInit {
     const changes = { name: dto.name, description: dto.description, visibility: dto.visibility, ...(dto.visibility === 'private' ? { collaborators: [] } : {}), entries: await this.entries(owner, dto.itemIds, this.normalized(previous)), updatedAt: new Date() };
     const row = await this.rows().findOneAndUpdate({ _id: previous._id, ownerId: previous.ownerId, revision: dto.revision }, { $set: changes, $inc: { revision: 1 } }, { returnDocument: 'after' });
     if (!row) throw new ConflictException('A lista mudou. Atualize antes de editar novamente.');
+    // Mudanças de conteúdo e edições de colaboradores não são novos compartilhamentos.
+    if (previous.visibility === 'private' && row.visibility === 'friends') await this.notifyShare(row);
     return this.result(owner, row);
   }
   async collaborate(viewer: string, id: string, dto: CollaborationDto) {
@@ -184,9 +207,9 @@ class ListsController {
   async index(@Req() req: Request, @Query('scope') scope?: string, @Query('before') before?: string) { return this.service.index(await this.owner(req), scope, before); }
   @Get(':id') @ApiOperation({ summary: 'Abrir lista compartilhada por link', description: 'Exige sessão do dono ou amigo atualmente aceito quando visibility=friends; demais recebem 404. Retorna metadados escolhidos, nunca avaliações, progresso ou anotações. entryId identifica a entrada; sourceId só aparece ao dono da biblioteca de origem. role=owner/editor/invited/viewer e canEdit indicam permissões. Só o dono recebe friends elegíveis e collaborators (id/name/status). Arquivar/excluir o acompanhamento não remove a curadoria; remova o título da lista para deixar de compartilhá-lo.' })
   async get(@Req() req: Request, @Param('id') id: string) { return this.service.get(await this.owner(req), id); }
-  @Post() @ApiOperation({ summary: 'Criar lista personalizada', description: 'Até 100 títulos próprios de qualquer status, ordenados, sem repetir obra. requestId UUID evita duplicação em reenvios; dados diferentes com a mesma chave retornam 409. Não altera biblioteca, XP ou status de consumo.' })
+  @Post() @ApiOperation({ summary: 'Criar lista personalizada', description: 'Até 100 títulos próprios de qualquer status, ordenados, sem repetir obra. visibility=friends notifica os amigos aceitos no sino. requestId UUID evita duplicação em reenvios; dados diferentes com a mesma chave retornam 409. Não altera biblioteca, XP ou status de consumo.' })
   async create(@Req() req: Request, @Body() dto: CreateList) { return this.service.create(await this.owner(req), dto); }
-  @Patch(':id') @ApiOperation({ summary: 'Editar nome, descrição, acesso e ordem dos títulos', description: 'Dono e editor aceito alteram nome/descrição e títulos ordenados, usando entryId existente ou ID próprio para novas entradas em itemIds. Só dono altera visibility (403 para editor); private limpa convites e colaboradores. Exige revision atual, 409 em conflito. Não altera biblioteca ou XP.' })
+  @Patch(':id') @ApiOperation({ summary: 'Editar nome, descrição, acesso e ordem dos títulos', description: 'Dono e editor aceito alteram nome/descrição e títulos ordenados, usando entryId existente ou ID próprio para novas entradas em itemIds. Só dono altera visibility (403 para editor); private limpa convites e colaboradores. A transição de private para friends notifica os amigos aceitos, renovando o aviso da lista. Edições comuns não notificam. Exige revision atual, 409 em conflito. Não altera biblioteca ou XP.' })
   async edit(@Req() req: Request, @Param('id') id: string, @Body() dto: EditList) { return this.service.edit(await this.owner(req), id, dto); }
   @Patch(':id/collaboration') @ApiOperation({ summary: 'Convidar/remover editor ou responder convite', description: 'Exige revision atual (409 em conflito). Até 20 colaboradores, amigos aceitos do dono, visibility=friends. invite/remove: só dono com userId. accept/decline/leave: próprio convidado sem userId. Convite pendente não concede edição. Desfazer amizade invalida a colaboração, mesmo após refazê-la. scope=collaborations lista convites e participações válidas.' })
   async collaborate(@Req() req: Request, @Param('id') id: string, @Body() dto: CollaborationDto) { return this.service.collaborate(await this.owner(req), id, dto); }

@@ -42,6 +42,34 @@ test('listas ordenadas privadas ou para amigos: isolamento, revogação, reenvio
   let state = await json('/friends', b); const link = state.connections.find(row => row.incoming); assert.ok(link);
   assert.equal((await call('/lists/' + list.id, 'GET', b)).status, 404, 'convite pendente não concede acesso');
   await call('/friends/' + link.id + '/accept', 'POST', b);
+  const notices = async user => (await json('/notifications', user)).items.filter(item => item.kind === 'list-shared');
+  const hidden = { available: false, name: '', title: '', listId: null };
+  assert.deepEqual(await notices(b), [], 'aceitar amizade não notifica listas anteriores');
+  // Uma lista criada já compartilhada avisa apenas amigos aceitos, mesmo com reenvio.
+  const published = { ...body, visibility: 'friends', requestId: randomUUID() };
+  const created = await (await call('/lists', 'POST', a, published)).json();
+  assert.equal((await call('/lists', 'POST', a, published)).status, 201);
+  const initial = await notices(b);
+  assert.equal(initial.length, 1);
+  assert.deepEqual(initial[0].sharedList, { available: true, name: created.ownerName, title: created.name, listId: created.id });
+  assert.equal(initial[0].readAt, null);
+  assert.deepEqual(await notices(a), []);
+  assert.deepEqual(await notices(c), []);
+  assert.equal((await call('/notifications/' + initial[0].id + '/read', 'PATCH', b)).status, 204);
+  const changed = await (await call('/lists/' + created.id, 'PATCH', a, { ...edit, name: 'Atualizada', revision: 0 })).json();
+  const edited = await notices(b);
+  assert.equal(edited.length, 1);
+  assert.ok(edited[0].readAt);
+  assert.equal(edited[0].sharedList.title, 'Atualizada');
+  const closed = await (await call('/lists/' + created.id, 'PATCH', a, { ...edit, revision: changed.revision, visibility: 'private' })).json();
+  assert.deepEqual((await notices(b))[0].sharedList, hidden);
+  const reopened = await (await call('/lists/' + created.id, 'PATCH', a, { ...edit, revision: closed.revision })).json();
+  const renewed = await notices(b);
+  assert.equal(renewed.length, 1);
+  assert.equal(renewed[0].readAt, null);
+  assert.equal(renewed[0].sharedList.listId, created.id);
+  assert.equal((await call('/lists/' + created.id, 'DELETE', a, { revision: reopened.revision })).status, 204);
+  assert.deepEqual((await notices(b))[0].sharedList, hidden);
   let shared = await json('/lists/' + list.id, b); assert.equal(shared.mine, false); assert.deepEqual(shared.entries.map(e => e.title), [second.title, first.title]);
   for (const secret of ['PRIVATE-NOTES', 'stars', 'notes', 'status', 'sourceId', first.id, second.id, '@example.test']) assert.equal(JSON.stringify(shared).includes(secret), false);
   assert.equal((await json('/lists?scope=friends', b)).lists[0].id, list.id);
@@ -63,7 +91,9 @@ test('listas ordenadas privadas ou para amigos: isolamento, revogação, reenvio
   assert.equal((await call('/lists/' + list.id, 'GET', b)).status, 404);
   assert.equal((await json('/lists?scope=friends', b)).lists.length, 0);
   response = await call('/lists/' + list.id, 'PATCH', a, { ...edit, revision: list.revision }); assert.equal(response.status, 200); list = await response.json();
+  assert.ok((await notices(b)).some(row => row.sharedList.listId === list.id));
   await call('/friends/' + link.id, 'DELETE', a);
+  assert.ok((await notices(b)).every(row => !row.sharedList.available && !row.sharedList.listId));
   assert.equal((await call('/lists/' + list.id, 'GET', b)).status, 404, 'desfazer amizade revoga o link');
   // Paginação estável por criação e independente de renomear listas.
   const source = await db.collection('social_lists').findOne({ _id: new Types.ObjectId(list.id) });
@@ -73,5 +103,5 @@ test('listas ordenadas privadas ou para amigos: isolamento, revogação, reenvio
   assert.equal((await call('/lists/' + list.id, 'DELETE', a, { revision: list.revision })).status, 204);
   assert.equal((await call('/lists/' + list.id, 'GET', a)).status, 404);
   assert.ok(await db.collection('library_items').findOne({ _id: new Types.ObjectId(second.id), status: 'completed' }));
-  const schema = await json('/docs-json', a); assert.equal(schema.components.schemas.CreateList.properties.itemIds.maxItems, 100);
+  const schema = await json('/docs-json', a); assert.ok(schema.components.schemas.NotificationDto.properties.kind.enum.includes('list-shared')); assert.equal(schema.components.schemas.CreateList.properties.itemIds.maxItems, 100);
 });

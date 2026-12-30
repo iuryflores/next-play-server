@@ -47,14 +47,21 @@ class FriendActivityNotice {
   @ApiProperty() title!: string;
   @ApiProperty({ type: String, nullable: true }) itemId!: string | null;
 }
+class SharedListNotice {
+  @ApiProperty() available!: boolean;
+  @ApiProperty({ description: 'Nome do dono, vazio sem acesso.' }) name!: string;
+  @ApiProperty({ description: 'Nome atual da lista, vazio sem acesso.' }) title!: string;
+  @ApiProperty({ type: String, nullable: true }) listId!: string | null;
+}
 class NotificationDto {
   @ApiProperty() id!: string;
-  @ApiProperty({ enum: ['achievement', 'friend-request', 'comment-reply', 'friend-activity'] }) kind!: string;
+  @ApiProperty({ enum: ['achievement', 'friend-request', 'comment-reply', 'friend-activity', 'list-shared'] }) kind!: string;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
   @ApiProperty({ type: String, nullable: true, format: 'date-time' }) readAt!: string | null;
   @ApiProperty({ type: AchievementNotice, nullable: true }) achievement!: AchievementNotice | null;
   @ApiProperty({ type: FriendNotice, nullable: true }) friendRequest!: FriendNotice | null;
   @ApiProperty({ type: CommentReplyNotice, nullable: true }) commentReply!: CommentReplyNotice | null;
+  @ApiProperty({ type: SharedListNotice, nullable: true }) sharedList!: SharedListNotice | null;
   @ApiProperty({ type: FriendActivityNotice, nullable: true }) friendActivity!: FriendActivityNotice | null;
 }
 class NotificationsDto {
@@ -120,6 +127,30 @@ export class NotificationsService implements OnModuleInit {
       ...replies.filter(row => !saved.has(`comment-reply:${row._id}`)).map(row => saveNotification(this.connection, { ownerId, kind: 'comment-reply', sourceId: row._id.toString(), senderId: row.ownerId.toString(), createdAt: row.createdAt })),
     ]);
   }
+  private async sharedLists(owner: string, page: NotificationRecord[]) {
+    const notices = page.filter(row => row.kind === 'list-shared');
+    const visible = new Map<string, SharedListNotice>();
+    if (!notices.length) return visible;
+    // O aviso não concede acesso. Revalidamos amizade e visibilidade em lote, sem carregar os títulos.
+    const links = await this.connection.collection('friendships').find({
+      status: 'accepted', $or: [{ sender: owner }, { receiver: owner }],
+    }, { projection: { sender: 1, receiver: 1 } }).toArray();
+    const friends = links.map(link => new Types.ObjectId(link.sender === owner ? link.receiver : link.sender));
+    const lists = await this.connection.collection('social_lists').find({
+      _id: { $in: notices.map(row => new Types.ObjectId(row.sourceId)) },
+      ownerId: { $in: friends }, visibility: 'friends',
+    }, { projection: { name: 1, ownerId: 1 } }).toArray();
+    const users = await this.connection.collection('users').find({
+      _id: { $in: lists.map(list => list.ownerId) },
+    }, { projection: { displayName: 1 } }).toArray();
+    const names = new Map(users.map(user => [user._id.toString(), user.displayName || 'Player']));
+    for (const list of lists) {
+      const listId = list._id.toString();
+      const name = names.get(list.ownerId.toString());
+      if (name) visible.set(listId, { available: true, listId, name, title: list.name });
+    }
+    return visible;
+  }
   async list(owner: string, cursor?: string, summary = false) {
     const ownerId = new Types.ObjectId(owner);
     if (summary) {
@@ -141,7 +172,8 @@ export class NotificationsService implements OnModuleInit {
       this.records().countDocuments({ ownerId, readAt: { $exists: false } }),
     ]);
     const page = rows.slice(0, 30);
-    const [sources, awards] = await Promise.all([
+    const [sharedLists, sources, awards] = await Promise.all([
+      this.sharedLists(owner, page),
       page.some(row => row.kind === 'friend-activity') ? friendSources(this.connection, owner) : Promise.resolve([]),
       this.connection.collection('achievement_awards').find({ ownerId, key: { $in: page.filter(row => row.kind === 'achievement').map(row => row.sourceId) } }, { projection: { key: 1, evidence: 1 } }).toArray(),
     ]);
@@ -168,7 +200,10 @@ export class NotificationsService implements OnModuleInit {
         commentReply = { available, author: available ? commentAuthor(reply!.catalogKey, reply!.ownerId.toString()) : '', title: available ? item!.title : '', itemId: available ? item!._id.toString() : null, parentCommentId: available ? parent!._id.toString() : null, excerpt: available && reply!.spoiler === false ? String(reply!.text).slice(0, 160) : '' };
       }
       if (row.kind === 'friend-activity') friendActivity = await this.activityNotice(ownerId, row.sourceId, sources);
-      return { id: row._id.toString(), kind: row.kind, createdAt: row.createdAt, readAt: row.readAt || null, achievement, friendRequest, commentReply, friendActivity };
+      const sharedList = row.kind === 'list-shared'
+        ? sharedLists.get(row.sourceId) ?? { available: false, listId: null, name: '', title: '' }
+        : null;
+      return { sharedList, id: row._id.toString(), kind: row.kind, createdAt: row.createdAt, readAt: row.readAt || null, achievement, friendRequest, commentReply, friendActivity };
     }));
     const last = page.at(-1);
     return { items, unreadCount, nextCursor: rows.length > 30 && last ? Buffer.from(JSON.stringify([last.createdAt.toISOString(), last._id.toString()])).toString('base64url') : null };
@@ -194,7 +229,7 @@ class NotificationsController {
     if (request.method !== 'GET' && request.headers.origin !== getConfig().origin) throw new ForbiddenException('Origem da requisição não permitida.');
     return (await this.auth.forRequest(request)).id;
   }
-  @Get() @ApiOperation({ summary: 'Consultar notificações privadas', description: 'Inclui conquistas, convites recebidos e respostas de outras pessoas aos próprios comentários. Respostas usam pseudônimo por título, trecho público e destino privado para o item da conta; removidas ou sem acesso retornam available=false sem trecho/destino. Inclui também conclusões de amigos compartilhadas após aceite, quando o título já estava no backlog do destinatário no registro. Respeita as opções sociais, amizade atual e acesso ao título. Não notifica curtidas nem respostas a si mesmo. Ordena do evento mais recente para o mais antigo. Consultar não marca como lida. Convites encerrados permanecem no histórico; status é atualizado na consulta. Evidências são exclusivas do dono. summary=1 retorna apenas o contador, com items vazio e nextCursor=null; reparação histórica em segundo plano pode refletir no próximo resumo. Sem summary, a primeira leitura aguarda reparação; as seguintes a reutilizam por cinco minutos. Eventos novos são persistidos na origem, e dados de acesso/convites são validados ao abrir a central.' })
+  @Get() @ApiOperation({ summary: 'Consultar notificações privadas', description: 'Inclui listas compartilhadas por amigos (list-shared). Se a lista for excluída, ficar privada ou a amizade terminar, sharedList retorna available=false sem nomes nem destino. Inclui conquistas, convites recebidos e respostas de outras pessoas aos próprios comentários. Respostas usam pseudônimo por título, trecho público e destino privado para o item da conta; removidas ou sem acesso retornam available=false sem trecho/destino. Inclui também conclusões de amigos compartilhadas após aceite, quando o título já estava no backlog do destinatário no registro. Respeita as opções sociais, amizade atual e acesso ao título. Não notifica curtidas nem respostas a si mesmo. Ordena do evento mais recente para o mais antigo. Consultar não marca como lida. Convites encerrados permanecem no histórico; status é atualizado na consulta. Evidências são exclusivas do dono. summary=1 retorna apenas o contador, com items vazio e nextCursor=null; reparação histórica em segundo plano pode refletir no próximo resumo. Sem summary, a primeira leitura aguarda reparação; as seguintes a reutilizam por cinco minutos. Eventos novos são persistidos na origem, e dados de acesso/convites são validados ao abrir a central.' })
   @ApiOkResponse({ type: NotificationsDto })
   @ApiResponse({ status: 400, description: 'Cursor inválido ou campos não permitidos.' })
   async list(@Req() request: Request, @Query() query: NotificationQuery) { return this.service.list(await this.owner(request), query.cursor, query.summary === '1'); }
