@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/iuryflores/next-play-server/compare/v1.4.0...v1.5.0) (2026-12-30)
+
+
+### Features
+
+* calcula compatibilidade e recomenda títulos individuais e em grupo ([187fb96](https://github.com/iuryflores/next-play-server/commit/187fb965e68d9cc3a0652644e0f3860369bcfa0a))
+
 ## [1.4.0](https://github.com/iuryflores/next-play-server/compare/v1.3.0...v1.4.0) (2026-12-30)
 
 
