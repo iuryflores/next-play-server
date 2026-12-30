@@ -339,8 +339,15 @@ test("perfil, seguidores, comparação consentida, compartilhamento e fóruns/vo
   const selections=[];for(let i=0;i<11;i++)selections.push(await add(a,'Favorito '+i,{status:'completed',completedOn:'2020-01-01'}));
   for(const item of selections.slice(0,9))assert.equal((await call('/social/favorites/'+item.id,'PATCH',a,{favorite:true})).status,200);
   const simultaneous=await Promise.all(selections.slice(9).map(item=>call('/social/favorites/'+item.id,'PATCH',a,{favorite:true})));
-  assert.deepEqual(simultaneous.map(response=>response.status).sort(),[200,400]);
-  const savedFavorites=await json('/social/settings',a);assert.equal(savedFavorites.favoriteIds.length,10);assert.deepEqual(savedFavorites.favoriteIds.slice(0,9),selections.slice(0,9).map(item=>item.id));assert.equal(savedFavorites.bio,'Cinema e livros');
+  assert.deepEqual(simultaneous.map(response=>response.status),[200,200]);
+  const savedFavorites=await json('/social/settings',a);assert.equal(savedFavorites.favoriteIds.length,11);assert.deepEqual(savedFavorites.favoriteIds.slice(0,9),selections.slice(0,9).map(item=>item.id));assert.equal(savedFavorites.bio,'Cinema e livros');
+  // A edição completa e a leitura pública também devem preservar mais de dez favoritos.
+  const favoriteIds = selections.map(item => item.id).reverse();
+  const favoriteActors = selections.map(item => item.title);
+  assert.equal((await call('/social/settings', 'PATCH', a, { favoriteIds, favoriteActors })).status, 200);
+  const updatedProfile = await json('/social/profiles/' + a.id, a);
+  assert.deepEqual(updatedProfile.favorites.map(item => item.viewerItemId), favoriteIds);
+  assert.deepEqual(updatedProfile.favoriteActors, favoriteActors);
   assert.equal(
     (
       await call("/insights/annotations/" + ownCompleted.id, "POST", b, {

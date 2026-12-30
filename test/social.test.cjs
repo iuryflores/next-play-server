@@ -10,7 +10,7 @@ process.env.ALLOW_REGISTRATION = 'true'; process.env.EMAIL_VERIFICATION_REQUIRED
 const { createApp } = require('../dist/bootstrap');
 const { getConnectionToken } = require('@nestjs/mongoose');
 
-test('média anônima, feed consentido, perfil/Top 4 e alertas de backlog preservam escopo e privacidade', async t => {
+test('média anônima, feed consentido, perfil/favoritos e alertas de backlog preservam escopo e privacidade', async t => {
   const app = await createApp(); await app.listen(0, '127.0.0.1'); const db = app.get(getConnectionToken()), base = await app.getUrl();
   t.after(async () => { try { assert.match(database, /^np_social_[a-f0-9]{32}$/); assert.equal(db.name, database); await db.dropDatabase(); } finally { await app.close(); } });
   const call = (path, method = 'GET', user, body, origin = process.env.CLIENT_ORIGIN) => fetch(base + '/api' + path, { method, headers: { origin, ...(user ? { cookie: user.cookie } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -130,5 +130,5 @@ test('média anônima, feed consentido, perfil/Top 4 e alertas de backlog preser
   assert.equal((await json('/notifications', b)).items.filter(row => row.kind === 'friend-activity').every(row => !row.friendActivity.available), true);
   // Um cursor salvo também perde acesso ao remover a amizade.
   assert.equal((await call('/social/profiles/' + a.id + '?before=' + profile.nextBefore, 'GET', b)).status, 404);
-  const spec = await json('/docs-json', a); assert.equal(spec.components.schemas.SocialSettingsDto.properties.favoriteIds.maxItems, 10); assert.ok(spec.components.schemas.NotificationDto.properties.kind.enum.includes('friend-activity'));
+  const spec = await json('/docs-json', a); assert.equal(spec.components.schemas.SocialSettingsDto.properties.favoriteIds.maxItems, undefined); assert.ok(spec.components.schemas.NotificationDto.properties.kind.enum.includes('friend-activity'));
 });

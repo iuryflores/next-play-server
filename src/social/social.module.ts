@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, ForbiddenException, Get, Injecta
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import { ApiCookieAuth, ApiOkResponse, ApiOperation, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsString, MaxLength, Matches, ValidateIf } from 'class-validator';
+import { ArrayUnique, IsArray, IsBoolean, IsIn, IsString, MaxLength, Matches, ValidateIf } from 'class-validator';
 import { Transform } from 'class-transformer';
 import type { Request } from 'express';
 import { AuthModule } from '../auth/auth.module';
@@ -24,12 +24,12 @@ class SocialSettingsDto {
   @ValidateIf((_o, value) => value !== undefined) @IsString() @MaxLength(500) bio?: string;
   @ApiProperty({ required: false, maxLength: 500, description: 'Preferências e gostos descritos pelo próprio usuário.' })
   @ValidateIf((_o, value) => value !== undefined) @IsString() @MaxLength(500) tastes?: string;
-  @ApiProperty({ required: false, type: [String], maxItems: 10, description: 'Atores favoritos escolhidos explicitamente; até dez nomes de até 100 caracteres.' })
-  @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayMaxSize(10) @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteActors?: string[];
-  @ApiProperty({ required: false, type: [String], maxItems: 10, description: 'Diretores favoritos escolhidos explicitamente, não inferidos dos votos.' })
-  @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayMaxSize(10) @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteDirectors?: string[];
-  @ApiProperty({ required: false, type: [String], maxItems: 10, description: 'Autores favoritos escolhidos explicitamente, até dez nomes.' })
-  @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayMaxSize(10) @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteAuthors?: string[];
+  @ApiProperty({ required: false, type: [String], uniqueItems: true, description: 'Atores favoritos escolhidos explicitamente, com até 100 caracteres por nome.' })
+  @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteActors?: string[];
+  @ApiProperty({ required: false, type: [String], uniqueItems: true, description: 'Diretores favoritos escolhidos explicitamente, não inferidos dos votos.' })
+  @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteDirectors?: string[];
+  @ApiProperty({ required: false, type: [String], uniqueItems: true, description: 'Autores favoritos escolhidos explicitamente.' })
+  @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteAuthors?: string[];
   @ApiProperty({ required: false, enum: [...profileVisibilities], description: 'public: usuários autenticados, friends: amizades confirmadas, private: somente o dono. Novas contas começam em friends.' })
   @ValidateIf((_o, v) => v !== undefined) @IsIn(profileVisibilities) profileVisibility?: ProfileVisibility;
   @ApiProperty({ required: false, type: Boolean, deprecated: true, description: 'Compatibilidade: true corresponde a public e false a private. Se enviado com profileVisibility, deve corresponder a profileVisibility === public.' })
@@ -38,12 +38,12 @@ class SocialSettingsDto {
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() shareActivity?: boolean;
   @ApiProperty({ required: false, type: Boolean, description: 'Padrão true: receber avisos de conclusões de amigos que compartilham atividades e de títulos já presentes no backlog naquele momento.' })
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() backlogAlerts?: boolean;
-  @ApiProperty({ required: false, type: [String], maxItems: 10, description: 'Até dez IDs distintos de títulos próprios não arquivados, na ordem desejada. Não inclui acervo possuído nem episódios.' })
+  @ApiProperty({ required: false, type: [String], uniqueItems: true, description: 'IDs distintos de títulos próprios não arquivados, na ordem desejada. Não inclui acervo possuído nem episódios.' })
   @Transform(({ value }) => Array.isArray(value) ? value.map(id => typeof id === 'string' ? id.toLowerCase() : id) : value)
-  @ValidateIf((_o, v) => v !== undefined) @IsArray() @ArrayMaxSize(10) @ArrayUnique() @Matches(/^[a-f0-9]{24}$/, { each: true }) favoriteIds?: string[];
+  @ValidateIf((_o, v) => v !== undefined) @IsArray() @ArrayUnique() @Matches(/^[a-f0-9]{24}$/, { each: true }) favoriteIds?: string[];
 }
 class FollowDto { @ApiProperty({ type: Boolean }) @IsBoolean() following!: boolean; }
-class FavoriteDto { @ApiProperty({type:Boolean,description:'Estado desejado. Adicionar exige título próprio não arquivado; até dez favoritos. Remover sempre permite limpar a própria seleção.'}) @IsBoolean() favorite!:boolean; }
+class FavoriteDto { @ApiProperty({type:Boolean,description:'Estado desejado. Adicionar exige título próprio não arquivado. Remover sempre permite limpar a própria seleção.'}) @IsBoolean() favorite!:boolean; }
 @Injectable()
 export class SocialService implements OnModuleInit {
   constructor(@InjectConnection() private readonly connection: Connection, private readonly avatars: AvatarStorage) {}
@@ -65,7 +65,7 @@ export class SocialService implements OnModuleInit {
     const ownerId = this.id(owner);
     if (dto.favoriteIds?.length) {
       const picked = await this.connection.collection('library_items').find({ _id: { $in: dto.favoriteIds.map(id => this.id(id)) }, ownerId, archived: { $ne: true } }, { projection: { catalogKey: 1 } }).toArray();
-      if (picked.length !== dto.favoriteIds.length || new Set(picked.map(row => row.catalogKey || row._id.toString())).size !== dto.favoriteIds.length) throw new BadRequestException('Escolha até dez títulos seus não arquivados.');
+      if (picked.length !== dto.favoriteIds.length || new Set(picked.map(row => row.catalogKey || row._id.toString())).size !== dto.favoriteIds.length) throw new BadRequestException('Escolha títulos distintos da sua biblioteca que não estejam arquivados.');
     }
     const previous = await this.settings(owner);
     // Campos ausentes não podem virar null e apagar escolhas de outra atualização.
@@ -107,7 +107,9 @@ export class SocialService implements OnModuleInit {
     const rows = await this.connection.collection('library_items').aggregate([...distinct, ...(before ? [{ $match: { _id: { $lt: this.id(before) } } }] : []), { $sort: { _id: -1 } }, { $limit: 31 }]).toArray();
     const count = await this.connection.collection('library_items').aggregate([...distinct, { $count: 'count' }]).toArray();
     const favorites = setting.favoriteIds.length ? await this.connection.collection('library_items').find({ ownerId, archived: { $ne: true }, _id: { $in: setting.favoriteIds.map(id => this.id(id)) } }).toArray() : [];
-    const ordered = setting.favoriteIds.map(id => favorites.find(row => row._id.toString() === id)).filter(row => row !== undefined);
+    // A consulta por IDs não garante ordem. Um índice evita percorrer a seleção inteira por favorito.
+    const byId = new Map(favorites.map(row => [row._id.toString(), row]));
+    const ordered = setting.favoriteIds.map(id => byId.get(id)).filter(row => row !== undefined);
     const selected = await this.connection.collection('achievement_profiles').findOne({ ownerId });
     const award = selected?.selectedId ? await this.connection.collection('achievement_awards').findOne({ ownerId, key: selected.selectedId }) : null;
     const badge = award ? achievements.find(row => row.id === award.key) : null;
@@ -146,9 +148,12 @@ export class SocialService implements OnModuleInit {
     const duplicateIds=duplicates.map(row=>row._id.toString());
     if(current.favoriteIds.some(value=>duplicateIds.includes(value)))throw new BadRequestException('Esta obra já está nos favoritos do perfil.');
     try{await this.connection.collection<SocialSettings>('social_profiles').updateOne({_id:ownerId},{$setOnInsert:{favoriteIds:[]}},{upsert:true});}catch(error){if((error as {code?:number}).code!==11000)throw error;}
-    // A inclusão e o limite são atômicos; clicar em títulos diferentes em duas abas não perde favoritos.
-    const result=await this.connection.collection<SocialSettings>('social_profiles').updateOne({_id:ownerId,favoriteIds:{$nin:duplicateIds},$expr:{$lt:[{$size:{$ifNull:['$favoriteIds',[]]}},10]}},{$addToSet:{favoriteIds:id}});
-    if(!result.matchedCount){const latest=await this.settings(owner);if(!latest.favoriteIds.includes(id))throw new BadRequestException(latest.favoriteIds.some(value=>duplicateIds.includes(value))?'Esta obra já está nos favoritos do perfil.':'Você já tem dez favoritos. Remova um no perfil para adicionar outro.');}
+    // A verificação e a inclusão atômicas preservam favoritos adicionados em outras abas.
+    const result = await this.connection.collection<SocialSettings>('social_profiles').updateOne(
+      { _id: ownerId, favoriteIds: { $nin: duplicateIds } },
+      { $addToSet: { favoriteIds: id } },
+    );
+    if (!result.matchedCount) throw new BadRequestException('Esta obra já está nos favoritos do perfil.');
     return{favorite:true};
   }
   async discover(viewer: string, query = '') {
@@ -206,7 +211,7 @@ class SocialController {
   async shared(@Req()req:Request,@Param('id')id:string){return this.service.shared(await this.owner(req),id);}
   @Get('discover') @ApiQuery({ name: 'q', required: false }) @ApiOperation({ summary: 'Descobrir até 50 perfis públicos', description: 'Somente contas que publicaram perfil. Busca literal pelo nome; crítico é autodeclaração, sem verificação.' })
   async discover(@Req() request: Request, @Query('q') query?: string) { return this.service.discover(await this.owner(request), query); }
-  @Patch('favorites/:id') @ApiOperation({summary:'Adicionar/remover favorito pelos detalhes do título',description:'Idempotente, preserva outros favoritos e configurações. Inclusão atômica no final da seleção, até dez; exige item próprio não arquivado. Remoção permite limpar item que mudou de status/foi arquivado. Não publica o perfil nem altera avaliação/status de consumo.'})
+  @Patch('favorites/:id') @ApiOperation({summary:'Adicionar/remover favorito pelos detalhes do título',description:'Idempotente, preserva outros favoritos e configurações. Inclusão atômica no final da seleção; exige item próprio não arquivado. Remoção permite limpar item que mudou de status/foi arquivado. Não publica o perfil nem altera avaliação/status de consumo.'})
   async favorite(@Req()req:Request,@Param('id')id:string,@Body()dto:FavoriteDto){return this.service.favorite(await this.owner(req),id,dto.favorite);}
   @Patch('profiles/:id/follow') @ApiOperation({ summary: 'Seguir ou deixar de seguir perfil público', description: 'Idempotente, independente de amizade. Receber atividades exige a opção específica do autor para seguidores; não dá acesso a notas, listas privadas ou notificações de backlog.' })
   async follow(@Req() request: Request, @Param('id') id: string, @Body() dto: FollowDto) { return this.service.follow(await this.owner(request), id, dto.following); }
@@ -214,13 +219,13 @@ class SocialController {
   async compare(@Req() request: Request, @Param('id') id: string) { return this.service.compare(await this.owner(request), id); }
   @Get('settings') @ApiOperation({ summary: 'Consultar opções sociais privadas', description: 'profileVisibility começa em friends nos novos cadastros. Contas anteriores mantêm public ou private. Atividades desativadas e alertas de backlog habilitados por padrão. Favoritos seguem a visibilidade do perfil.' })
   settings(@Req() request: Request) { return this.owner(request).then(owner => this.service.settings(owner)); }
-  @Patch('settings') @ApiOperation({ summary: 'Alterar compartilhamento e Top 10', description: 'Atualização parcial persistida no MongoDB. Campos ausentes preservados. Publicar perfil e compartilhar atividades são escolhas independentes. Somente títulos próprios não arquivados podem entrar no Top 10.' })
+  @Patch('settings') @ApiOperation({ summary: 'Alterar compartilhamento e favoritos', description: 'Atualização parcial persistida no MongoDB. Campos ausentes preservados. Publicar perfil e compartilhar atividades são escolhas independentes. Somente títulos próprios não arquivados podem entrar nos favoritos.' })
   async save(@Req() request: Request, @Body() dto: SocialSettingsDto) { return this.service.save(await this.owner(request), dto); }
   @Get('feed') @ApiOperation({ summary: 'Atividades novas dos amigos aceitos', description: 'Até 30 eventos por página: added, started, completed. Apenas ações registradas após habilitar compartilhamento e aceitar amizade. recordedAt é data de registro, não data real de consumo/importação. Arquivamento, exclusão, desativação do compartilhamento ou remoção da amizade ocultam eventos. Não retorna notas ou avaliações individuais.' })
   @ApiQuery({ name: 'before', required: false, type: String, description: 'nextBefore da página anterior.' })
   @ApiOkResponse({ description: 'activities: id, type, recordedAt, title (key/title/kind/coverUrl/year/catalogId/viewerItemId da sessão), actor (id/name/avatar/profileAvailable). nextBefore ou null.' })
   async feed(@Req() request: Request, @Query('before') before?: string) { return this.service.feed(await this.owner(request), before); }
-  @Get('profiles/:id') @ApiOperation({ summary: 'Perfil de consumo conforme a visibilidade', description: 'Exige sessão. Retorna profileVisibility (public, friends ou private) e published (true apenas em public). O dono sempre tem acesso. friends exige amizade aceita, private restringe ao dono. Sem acesso retorna 404. Retorna foto/nome, XP/nível, título de conquista, Top 10 ordenado e até 30 títulos concluídos não arquivados. Não inclui acervo possuído, anotações, notas individuais, sessões ou episódios. nextBefore pagina concluídos.' })
+  @Get('profiles/:id') @ApiOperation({ summary: 'Perfil de consumo conforme a visibilidade', description: 'Exige sessão. Retorna profileVisibility (public, friends ou private) e published (true apenas em public). O dono sempre tem acesso. friends exige amizade aceita, private restringe ao dono. Sem acesso retorna 404. Retorna foto/nome, XP/nível, título de conquista, favoritos ordenados e até 30 títulos concluídos não arquivados. Não inclui acervo possuído, anotações, notas individuais, sessões ou episódios. nextBefore pagina concluídos.' })
   @ApiQuery({ name: 'before', required: false, type: String })
   async profile(@Req() request: Request, @Param('id') id: string, @Query('before') before?: string) { return this.service.profile(await this.owner(request), id, before); }
 }
