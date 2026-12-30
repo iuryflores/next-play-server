@@ -40,7 +40,7 @@ function parseRatingFilter(source: unknown, minimum: unknown, owner: string): Ra
   return { source, minimum: value, owner };
 }
 
-function parseStreamingFilter(kind: string, ids: unknown, country: unknown, access: unknown): StreamingFilter | undefined {
+export function parseStreamingFilter(kind: string, ids: unknown, country: unknown, access: unknown): StreamingFilter | undefined {
   if (ids === undefined && country === undefined && access === undefined) return undefined;
   if (!['movie', 'series'].includes(kind) || typeof country !== 'string' || !/^[A-Z]{2}$/.test(country) ||
       (ids === undefined && access === undefined) ||
@@ -591,11 +591,11 @@ export class CatalogService {
     return keywords.every(keyword => value.includes(keyword));
   }
 
-  async browse(kind: string, language: string, page = 1, genreText = '', company = '', query = '', platform?: number, year?: string, rating?: RatingFilter, streaming?: StreamingFilter, origin: OriginFilter = {}, maxAge?: string, groups: GroupFilters = {}) {
+  async browse(kind: string, language: string, page = 1, genreText = '', company = '', query = '', platform?: number, year?: string, rating?: RatingFilter, streaming?: StreamingFilter, origin: OriginFilter = {}, maxAge?: string, groups: GroupFilters = {}, maxMinutes?: number) {
     const age = brazilianAgeBands.find(band => String(band) === maxAge);
     if (maxAge !== undefined && (age === undefined || (kind !== 'movie' && kind !== 'series')))
       throw new BadRequestException('Escolha uma classificação indicativa brasileira válida para filmes e séries.');
-    const data = await this.browsePage(kind, language, page, genreText, company, query, platform, year, rating, streaming, origin, groups);
+    const data = await this.browsePage(kind, language, page, genreText, company, query, platform, year, rating, streaming, origin, groups, maxMinutes);
     let results = rating && data.results.length ? await this.filterRatings(data.results, rating) : data.results;
     if (age !== undefined && results.length) {
       // As classificações de séries e filmes são conferidas pela mesma regra brasileira em cada página.
@@ -775,7 +775,7 @@ export class CatalogService {
     ]);
     return { titles: keys.map(catalogId => ({ catalogId, ...metadata.get(catalogId) })), incomplete };
   }
-  private async browsePage(kind: string, language: string, page: number, genreText: string, company: string, query: string, platform: number | undefined, year: string | undefined, rating: RatingFilter | undefined, streaming: StreamingFilter | undefined, { originalLanguage, originCountry }: OriginFilter, groups: GroupFilters) {
+  private async browsePage(kind: string, language: string, page: number, genreText: string, company: string, query: string, platform: number | undefined, year: string | undefined, rating: RatingFilter | undefined, streaming: StreamingFilter | undefined, { originalLanguage, originCountry }: OriginFilter, groups: GroupFilters, maxMinutes?: number) {
     if (!['movie', 'series', 'game'].includes(kind) || !Number.isInteger(page) || page < 1 || page > 500)
       throw new BadRequestException('Categoria ou página inválida.');
     if (typeof genreText !== 'string' || (genreText && !/^[1-9]\d{0,8}(,[1-9]\d{0,8}){0,7}$/.test(genreText)))
@@ -863,6 +863,8 @@ export class CatalogService {
       ...(originalLanguage ? { with_original_language: originalLanguage } : {}),
       ...(originCountry ? { with_origin_country: originCountry } : {}),
       ...(resolved?.keywords.length ? { with_keywords: resolved.keywords.join(',') } : {}),
+      // A duração não vem nos cards do Discover. Filtrar na origem evita uma chamada por filme.
+      ...(maxMinutes ? { 'with_runtime.gte': '1', 'with_runtime.lte': String(maxMinutes) } : {}),
       // O pipe do Discover representa qualquer um dos serviços selecionados.
       ...(streaming ? {
         watch_region: streaming.country, with_watch_monetization_types: streaming.types.join('|'),

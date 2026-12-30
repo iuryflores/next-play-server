@@ -183,13 +183,45 @@ test("perfil, seguidores, comparação consentida, compartilhamento e fóruns/vo
   assert.equal(JSON.stringify(publicTitle).includes("PRIVATE"), false);
   assert.equal(JSON.stringify(publicTitle).includes(film.id), false);
   assert.equal((await call("/social/profiles/" + a.id + "/compare", "GET", b)).status, 403);
+  const endpoint = "/social/recommendations";
+  const group = {kind:"movie", friends:[a.id], unseen:true};
+  const pick = (body) => call(endpoint,"POST",b,body);
+  assert.equal((await pick(group)).status,403);
   await settings(a, { shareComparison: true });
   await settings(b, { shareComparison: true });
+  assert.equal((await json("/social/profiles/" + a.id + "/compare", b)).compatibility, null);
   await add(a, "Em comum", { status: "completed", completedOn: "2020-01-01", stars: 5 });
   await add(b, "Em comum", { status: "completed", completedOn: "2020-01-01", stars: 3 });
   const comparison = await json("/social/profiles/" + a.id + "/compare", b);
   assert.equal(comparison.commonTitles, 1);
   assert.equal(comparison.ratingAgreement, 50);
+  assert.equal(comparison.compatibility, 50);
+  const commonItems = db.collection("library_items");
+  await commonItems.updateMany({title:"Em comum"},{$set:{genres:["Drama"]}});
+  assert.equal((await json("/social/profiles/" + a.id + "/compare", b)).compatibility,70);
+  await commonItems.updateMany({title:"Em comum"},{$set:{genres:[]}});
+  assert.deepEqual((await json(endpoint+"/friends",b)).map(p=>p.id),[a.id]);
+  for (const body of [{friends:[a.id,a.id]}, {friends:["?"]}, {unseen:"true"}, {platform:6}, {kind:"game",provider:2}, {maxMinutes:0}, {genre:null}])
+    assert.equal((await pick({...group,...body})).status,400);
+  for (const id of [b.id,c.id]) assert.equal((await pick({...group,friends:[id]})).status,403);
+  // O catálogo simulado não consulta serviços externos nem usa uma biblioteca real.
+  const {CatalogService} = require("../dist/catalog/catalog.module");
+  const catalog = app.get(CatalogService);
+  const browse = catalog.browse;
+  catalog.browse = async () => ({results:[{title:"Em comum",catalogId:"tmdb:movie:1"},{title:"Novo",catalogId:"tmdb:movie:2"}]});
+  const choices = await pick(group);
+  assert.equal(choices.status,200);
+  assert.deepEqual(await choices.json(), {results:[{title:{title:"Novo",catalogId:"tmdb:movie:2"},matches:[]}]});
+  assert.equal((await (await pick({...group,friends:[],unseen:false})).json()).results.length,2);
+  catalog.browse = async () => {
+    await settings(a,{profileVisibility:"private"});
+    return {results:[]};
+  };
+  assert.equal((await pick(group)).status,403);
+  assert.equal((await call("/social/profiles/" + a.id + "/compare", "GET", b)).status,404);
+  assert.deepEqual(await json(endpoint+"/friends",b),[]);
+  await settings(a,{profileVisibility:"public"});
+  catalog.browse = browse;
   assert.equal(JSON.stringify(comparison).includes("Em comum"), false);
   const topicPayload = {
     title: "O que assistir?",
@@ -395,8 +427,7 @@ test("perfil, seguidores, comparação consentida, compartilhamento e fóruns/vo
       { _id: new Types.ObjectId(external.id) },
       { $set: { catalogId: "tmdb:movie:1234" } },
     );
-  const { CatalogService } = require("../dist/catalog/catalog.module");
-  const catalog = app.get(CatalogService);
+
   catalog.cast = async () => [
     { id: "7:Um", actor: "Atriz externa" },
     { id: "7:Dois", actor: "Atriz externa" },
