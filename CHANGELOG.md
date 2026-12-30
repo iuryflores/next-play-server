@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/iuryflores/next-play-server/compare/v1.3.0...v1.4.0) (2026-12-30)
+
+
+### Features
+
+* notifica amigos ao compartilhar listas e revalida o acesso ([5ccf1d5](https://github.com/iuryflores/next-play-server/commit/5ccf1d5c6d99f50cfdce30bb4775a09aff4085cd))
+
 ## [1.3.0](https://github.com/iuryflores/next-play-server/compare/v1.2.0...v1.3.0) (2026-12-30)
 
 
