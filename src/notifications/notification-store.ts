@@ -2,7 +2,7 @@ import { Connection, Types } from 'mongoose';
 
 export type NotificationRecord = {
   ownerId: Types.ObjectId;
-  kind: 'achievement' | 'friend-request' | 'comment-reply' | 'friend-activity' | 'list-shared';
+  kind: 'achievement' | 'friend-request' | 'comment-reply' | 'friend-activity' | 'list-shared' | 'comparison-request';
   sourceId: string;
   createdAt: Date;
   readAt?: Date;

@@ -35,7 +35,8 @@ import type { Request } from "express";
 import { AuthService } from "../auth/auth.service";
 import { CatalogService, CatalogTitle, parseStreamingFilter } from "../catalog/catalog.module";
 import { getConfig } from "../config";
-import { canViewProfile, SocialSettings, visibilityOf } from "./social-store";
+import { comparisonFriends } from "./comparisons";
+import { SocialSettings } from "./social-store";
 
 const optional = () => ValidateIf((_o, v) => v !== undefined);
 export class PickDto {
@@ -183,31 +184,10 @@ export class PickService {
   ) {}
 
   async friends(viewer: string) {
-    const links = await this.db
-      .collection("friendships")
-      .find({ status: "accepted", $or: [{ sender: viewer }, { receiver: viewer }] })
-      .toArray();
-    const ids = links.map(
-      (row) => new Types.ObjectId(row.sender === viewer ? row.receiver : row.sender),
-    );
-    const profiles = await this.db
-      .collection<SocialSettings>("social_profiles")
-      .find(
-        { _id: { $in: [new Types.ObjectId(viewer), ...ids] }, shareComparison: true },
-        { projection: { profileVisibility: 1, publicProfile: 1 } },
-      )
-      .toArray();
-    const visible = profiles.filter((p) => canViewProfile(visibilityOf(p), true));
-    if (!visible.some((p) => String(p._id) === viewer)) return [];
-    const users = await this.db
-      .collection("users")
-      .find(
-        { _id: { $in: visible.filter((p) => String(p._id) !== viewer).map((p) => p._id) } },
-        { projection: { displayName: 1 } },
-      )
-      .sort({ displayName: 1 })
-      .toArray();
-    return users.map((user) => ({ id: String(user._id), name: user.displayName || "Player" }));
+    // Mantém a resposta dos clientes anteriores limitada a participantes elegíveis.
+    return (await comparisonFriends(this.db, viewer))
+      .filter((row) => row.friend.eligible)
+      .map(({ friend }) => ({ id: friend.id, name: friend.name }));
   }
 
   async choose(viewer: string, language: string, dto: PickDto) {
@@ -218,12 +198,14 @@ export class PickService {
     )
       throw new BadRequestException("Filtros incompatíveis com a categoria.");
     const checkAccess = async () => {
-      if (!dto.friends.length) return;
-      const allowed = new Set((await this.friends(viewer)).map((friend) => friend.id));
+      if (!dto.friends.length) return new Set<string>();
+      const pairs = await comparisonFriends(this.db, viewer);
+      const allowed = new Set(pairs.filter((p) => p.friend.eligible).map((p) => p.friend.id));
       if (dto.friends.some((id) => !allowed.has(id)))
         throw new ForbiddenException(
           "Confira a amizade, a visibilidade e a permissão de comparação de todos.",
         );
+      return new Set(pairs.filter((p) => p.hidden).map((p) => p.friend.id));
     };
     await checkAccess();
     this.catalog.limit(viewer);
@@ -247,7 +229,7 @@ export class PickService {
       dto.maxMinutes,
     );
     // Revalidar após a chamada externa: amizade ou permissão pode ter mudado durante a busca.
-    await checkAccess();
+    const hidden = await checkAccess();
     const tastes = await Promise.all(
       [viewer, ...dto.friends].map(async (id) => {
         const ownerId = new Types.ObjectId(id);
@@ -271,7 +253,11 @@ export class PickService {
           )
           .sort({ updatedAt: -1, _id: -1 })
           .toArray();
-        return taste(rows, new Set(favorites));
+        const profileTaste = taste(rows, new Set(favorites));
+        // Uma exceção libera afinidade agregada. Não deduzimos conclusões privadas
+        // pela presença ou ausência de um título ao alternar o filtro de vistos.
+        if (hidden.has(id)) profileTaste.seen.clear();
+        return profileTaste;
       }),
     );
     return { results: rankPicks(results, tastes, dto.unseen) };
@@ -290,7 +276,8 @@ export class PickController {
   @Get("recommendations/friends")
   @ApiOperation({
     summary: "Amigos disponíveis para escolher juntos",
-    description: "Exige amizade aceita, visibilidade mútua e permissão de comparação de ambos.",
+    description:
+      "Exige amizade aceita e autorização individual ou perfis visíveis com comparação ativa.",
   })
   @ApiOkResponse({ description: "Lista de amigos elegíveis com id e name." })
   async friends(@Req() request: Request) {
@@ -302,7 +289,7 @@ export class PickController {
   @ApiOperation({
     summary: "Recomendações individuais ou em grupo",
     description:
-      "Somente leitura. Amigos precisam de visibilidade mútua e comparação ativa. Ordena a primeira página filtrada por afinidade de gêneros com conclusões, notas e favoritos da categoria. Sem sinais usa a ordem do catálogo.",
+      "Somente leitura. Amigos precisam de autorização individual ou visibilidade mútua com comparação ativa. Não filtra conclusões de amigos privados. Ordena a primeira página filtrada por afinidade de gêneros com conclusões, notas e favoritos da categoria. Sem sinais usa a ordem do catálogo.",
   })
   @ApiOkResponse({
     description:

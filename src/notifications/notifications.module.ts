@@ -53,9 +53,15 @@ class SharedListNotice {
   @ApiProperty({ description: 'Nome atual da lista, vazio sem acesso.' }) title!: string;
   @ApiProperty({ type: String, nullable: true }) listId!: string | null;
 }
-class NotificationDto {
+class ComparisonNotice {
   @ApiProperty() id!: string;
-  @ApiProperty({ enum: ['achievement', 'friend-request', 'comment-reply', 'friend-activity', 'list-shared'] }) kind!: string;
+  @ApiProperty({description:'Nome do solicitante, vazio se o pedido foi encerrado.'}) name!: string;
+  @ApiProperty({enum:['pending','accepted','closed']}) status!: string;
+}
+class NotificationDto {
+  @ApiProperty({type:ComparisonNotice,nullable:true}) comparisonRequest!: ComparisonNotice | null;
+  @ApiProperty() id!: string;
+  @ApiProperty({ enum: ['achievement', 'friend-request', 'comment-reply', 'friend-activity', 'list-shared', 'comparison-request'] }) kind!: string;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
   @ApiProperty({ type: String, nullable: true, format: 'date-time' }) readAt!: string | null;
   @ApiProperty({ type: AchievementNotice, nullable: true }) achievement!: AchievementNotice | null;
@@ -203,7 +209,17 @@ export class NotificationsService implements OnModuleInit {
       const sharedList = row.kind === 'list-shared'
         ? sharedLists.get(row.sourceId) ?? { available: false, listId: null, name: '', title: '' }
         : null;
-      return { sharedList, id: row._id.toString(), kind: row.kind, createdAt: row.createdAt, readAt: row.readAt || null, achievement, friendRequest, commentReply, friendActivity };
+      let comparisonRequest = null;
+      if (row.kind === 'comparison-request') {
+        // O sino não é a fonte da autorização. A amizade atual valida cada ação disponível.
+        const pair = await this.connection.collection('friendships').findOne({
+          status:'accepted', 'comparison.id':row.sourceId, 'comparison.to':owner, 'comparison.from':row.senderId,
+          $or:[{sender:owner,receiver:row.senderId},{sender:row.senderId,receiver:owner}],
+        });
+        const sender = pair ? await this.connection.collection('users').findOne({_id:new Types.ObjectId(row.senderId)}, {projection:{displayName:1}}) : null;
+        comparisonRequest = {id:row.sourceId, name:sender ? sender.displayName || 'Player' : '', status:sender ? pair!.comparison.state : 'closed'};
+      }
+      return { comparisonRequest, sharedList, id: row._id.toString(), kind: row.kind, createdAt: row.createdAt, readAt: row.readAt || null, achievement, friendRequest, commentReply, friendActivity };
     }));
     const last = page.at(-1);
     return { items, unreadCount, nextCursor: rows.length > 30 && last ? Buffer.from(JSON.stringify([last.createdAt.toISOString(), last._id.toString()])).toString('base64url') : null };
@@ -229,7 +245,7 @@ class NotificationsController {
     if (request.method !== 'GET' && request.headers.origin !== getConfig().origin) throw new ForbiddenException('Origem da requisição não permitida.');
     return (await this.auth.forRequest(request)).id;
   }
-  @Get() @ApiOperation({ summary: 'Consultar notificações privadas', description: 'Inclui listas compartilhadas por amigos (list-shared). Se a lista for excluída, ficar privada ou a amizade terminar, sharedList retorna available=false sem nomes nem destino. Inclui conquistas, convites recebidos e respostas de outras pessoas aos próprios comentários. Respostas usam pseudônimo por título, trecho público e destino privado para o item da conta; removidas ou sem acesso retornam available=false sem trecho/destino. Inclui também conclusões de amigos compartilhadas após aceite, quando o título já estava no backlog do destinatário no registro. Respeita as opções sociais, amizade atual e acesso ao título. Não notifica curtidas nem respostas a si mesmo. Ordena do evento mais recente para o mais antigo. Consultar não marca como lida. Convites encerrados permanecem no histórico; status é atualizado na consulta. Evidências são exclusivas do dono. summary=1 retorna apenas o contador, com items vazio e nextCursor=null; reparação histórica em segundo plano pode refletir no próximo resumo. Sem summary, a primeira leitura aguarda reparação; as seguintes a reutilizam por cinco minutos. Eventos novos são persistidos na origem, e dados de acesso/convites são validados ao abrir a central.' })
+  @Get() @ApiOperation({ summary: 'Consultar notificações privadas', description: 'Inclui listas compartilhadas por amigos (list-shared). Se a lista for excluída, ficar privada ou a amizade terminar, sharedList retorna available=false sem nomes nem destino. Inclui conquistas, convites recebidos e respostas de outras pessoas aos próprios comentários. Respostas usam pseudônimo por título, trecho público e destino privado para o item da conta; removidas ou sem acesso retornam available=false sem trecho/destino. Inclui também conclusões de amigos compartilhadas após aceite, quando o título já estava no backlog do destinatário no registro. Respeita as opções sociais, amizade atual e acesso ao título. Não notifica curtidas nem respostas a si mesmo. Ordena do evento mais recente para o mais antigo. Consultar não marca como lida. Pedidos de comparação permitem aceitar ou recusar pelo ID do pedido enquanto pendentes. Convites encerrados permanecem no histórico; status é atualizado na consulta. Evidências são exclusivas do dono. summary=1 retorna apenas o contador, com items vazio e nextCursor=null; reparação histórica em segundo plano pode refletir no próximo resumo. Sem summary, a primeira leitura aguarda reparação; as seguintes a reutilizam por cinco minutos. Eventos novos são persistidos na origem, e dados de acesso/convites são validados ao abrir a central.' })
   @ApiOkResponse({ type: NotificationsDto })
   @ApiResponse({ status: 400, description: 'Cursor inválido ou campos não permitidos.' })
   async list(@Req() request: Request, @Query() query: NotificationQuery) { return this.service.list(await this.owner(request), query.cursor, query.summary === '1'); }

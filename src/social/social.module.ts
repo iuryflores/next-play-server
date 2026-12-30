@@ -14,6 +14,7 @@ import { levelFromXp } from '../progression/progression-rules';
 import { achievements } from '../achievements/achievement-rules';
 import { canViewProfile, profileVisibilities, ProfileVisibility, visibilityOf, activitySources, SocialSettings, SocialActivity } from './social-store';
 import { CatalogModule } from '../catalog/catalog.module';
+import { comparisonFriends, ComparisonController } from './comparisons';
 import { PickController, PickService } from './recommendations';
 
 class SocialSettingsDto {
@@ -174,10 +175,10 @@ export class SocialService implements OnModuleInit {
     return { following };
   }
   async compare(viewer: string, target: string) {
-    const targetId = this.id(target), mine = await this.settings(viewer), theirs = await this.settings(target);
-    if (mine.profileVisibility === 'private' || theirs.profileVisibility === 'private') throw new NotFoundException('Perfil privado ou não encontrado.');
-    if (!mine.shareComparison || !theirs.shareComparison) throw new ForbiddenException('As duas pessoas precisam habilitar a comparação de gostos.');
-    if (!await this.connection.collection('friendships').findOne({ status: 'accepted', $or: [{ sender: viewer, receiver: targetId.toString() }, { sender: targetId.toString(), receiver: viewer }] })) throw new NotFoundException('Amizade aceita não encontrada.');
+    const targetId = this.id(target);
+    const pair = (await comparisonFriends(this.connection, viewer, targetId.toString()))[0];
+    if (!pair || pair.friend.reason === 'private') throw new NotFoundException('Amizade ou perfil indisponível.');
+    if (!pair.friend.eligible) throw new ForbiddenException('Comparação não autorizada para esta amizade.');
     const rows = await this.connection.collection('library_items').find({ ownerId: { $in: [this.id(viewer), targetId] }, archived: { $ne: true }, status: 'completed' }, { projection: { ownerId: 1, catalogKey: 1, genres: 1, stars: 1, updatedAt: 1 } }).sort({ updatedAt: -1, _id: -1 }).toArray();
     const distinct = (id: string) => [...new Map(rows.filter(row => row.ownerId.toString() === id).reverse().map(row => [row.catalogKey, row])).values()];
     const a = distinct(viewer), b = distinct(targetId.toString());
@@ -226,7 +227,7 @@ class SocialController {
   async favorite(@Req()req:Request,@Param('id')id:string,@Body()dto:FavoriteDto){return this.service.favorite(await this.owner(req),id,dto.favorite);}
   @Patch('profiles/:id/follow') @ApiOperation({ summary: 'Seguir ou deixar de seguir perfil público', description: 'Idempotente, independente de amizade. Receber atividades exige a opção específica do autor para seguidores; não dá acesso a notas, listas privadas ou notificações de backlog.' })
   async follow(@Req() request: Request, @Param('id') id: string, @Body() dto: FollowDto) { return this.service.follow(await this.owner(request), id, dto.following); }
-  @Get('profiles/:id/compare') @ApiOperation({ summary: 'Comparar gosto com amigo', description: 'Exige amizade aceita e shareComparison habilitado nas duas contas. Retorna somente contagens e percentuais agregados; sem notas individuais. ratingAgreement: 100*(1-média das diferenças absolutas/4), null sem notas em comum; genreOverlap é Jaccard entre gêneros consumidos (null se algum perfil não tem gêneros). Exige perfis visíveis e ignora arquivados. compatibility combina 60% de concordância e 40% de gêneros, usa o único sinal disponível ou null sem dados.' })
+  @Get('profiles/:id/compare') @ApiOperation({ summary: 'Comparar gosto com amigo', description: 'Exige amizade aceita e autorização individual ou perfis visíveis com shareComparison nas duas contas. Retorna somente contagens e percentuais agregados; sem notas individuais. ratingAgreement: 100*(1-média das diferenças absolutas/4), null sem notas em comum; genreOverlap é Jaccard entre gêneros consumidos (null se algum perfil não tem gêneros). Ignora arquivados. A autorização individual não libera a página do perfil. compatibility combina 60% de concordância e 40% de gêneros, usa o único sinal disponível ou null sem dados.' })
   async compare(@Req() request: Request, @Param('id') id: string) { return this.service.compare(await this.owner(request), id); }
   @Get('settings') @ApiOperation({ summary: 'Consultar opções sociais privadas', description: 'profileVisibility começa em friends nos novos cadastros. Contas anteriores mantêm public ou private. Atividades desativadas e alertas de backlog habilitados por padrão. Favoritos seguem a visibilidade do perfil.' })
   settings(@Req() request: Request) { return this.owner(request).then(owner => this.service.settings(owner)); }
@@ -240,5 +241,5 @@ class SocialController {
   @ApiQuery({ name: 'before', required: false, type: String })
   async profile(@Req() request: Request, @Param('id') id: string, @Query('before') before?: string) { return this.service.profile(await this.owner(request), id, before); }
 }
-@Module({ imports: [AuthModule, ProgressionModule, CatalogModule], providers: [SocialService, PickService], controllers: [SocialController, PickController] })
+@Module({ imports: [AuthModule, ProgressionModule, CatalogModule], providers: [SocialService, PickService], controllers: [SocialController, PickController, ComparisonController] })
 export class SocialModule {}
