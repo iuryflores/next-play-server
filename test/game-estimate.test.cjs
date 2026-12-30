@@ -47,6 +47,10 @@ test('ausências e tempos inválidos ficam nulos; falhas do provedor não viram 
 
 test('endpoint de estimativa protege a conta e não altera horas, conclusão, sessões ou XP', async t => {
   const app = await createApp(); await app.listen(0, '127.0.0.1');
+  // O tempo de jogo da preparação gera XP em segundo plano. Isolamos a requisição
+  // para verificar se ela própria grava créditos, sem depender da duração do teste.
+  const { ProgressionService } = require('../dist/progression/progression.module');
+  app.get(ProgressionService).onModuleDestroy();
   const base = await app.getUrl(), db = app.get(getConnectionToken()), catalog = app.get(CatalogService); let calls = 0;
   catalog.igdb = async () => { calls++; return [{ game_id: 42, hastily: 108000, normally: 144000, completely: 216000, count: 10 }]; };
   t.after(async () => { try { assert.match(database, /^nextplay_game_estimate_test_[a-f0-9]{32}$/); assert.equal(db.name, database); await db.dropDatabase(); } finally { await app.close(); } });

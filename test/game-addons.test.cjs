@@ -56,6 +56,10 @@ test('ausência é distinta de falha, e títulos removidos não bloqueiam a pró
 
 test('consulta privada e adição independente preservam jogo principal e impedem duplicados', async t => {
   const app = await createApp(); await app.listen(0, '127.0.0.1');
+  // O tempo de jogo da preparação gera XP em segundo plano. Isolamos a requisição
+  // para verificar se ela própria grava créditos, sem depender da duração do teste.
+  const { ProgressionService } = require('../dist/progression/progression.module');
+  app.get(ProgressionService).onModuleDestroy();
   const base = await app.getUrl(), db = app.get(getConnectionToken()), catalog = app.get(CatalogService); let calls = 0;
   catalog.igdb = async body => { calls++; return body.includes('fields dlcs') ? [{ id: 42, expansions: [99] }] : [child(99)]; };
   t.after(async () => { try { assert.match(database, /^nextplay_game_addons_test_[a-f0-9]{32}$/); assert.equal(db.name, database); await db.dropDatabase(); } finally { await app.close(); } });
