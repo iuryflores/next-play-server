@@ -32,6 +32,27 @@ test('leitura de XP sem alterações pendentes não consulta histórico', async 
   assert.deepEqual(await service.sync(owner, true), { owner, totalXp: 30 });
 });
 
+test('sincronização espera uma reserva do Mongo ainda não registrada em memória', async () => {
+  const owner = new Types.ObjectId();
+  let complete = false, attempts = 0;
+  const jobs = {
+    findOne: async () => ({ _id: owner, dirty: !complete, leaseToken: complete ? undefined : 'other', leaseUntil: new Date(Date.now() + 1000) }),
+    findOneAndUpdate: async () => {
+      if (++attempts === 1) {
+        // A resposta da reserva vencedora pode chegar depois da resposta sem trabalho.
+        setImmediate(() => {
+          const pending = Promise.resolve().then(() => { complete = true; service.inFlight.delete(String(owner)); });
+          service.inFlight.set(String(owner), pending);
+        });
+      }
+      return null;
+    },
+  };
+  const service = new ProgressionService({ collection: () => jobs });
+  service.state = async () => ({ totalXp: complete ? 20 : 0 });
+  assert.equal((await service.sync(String(owner), true)).totalXp, 20);
+});
+
 test('marcação concorrente de conta nova recupera colisão do upsert', async () => {
   let calls = 0;
   await markXpDirty({ collection: () => ({ updateOne: async (_, update) => { calls++; assert.equal(update.$inc.revision, 1); if (calls === 1) throw Object.assign(Error(), { code: 11000 }); } }) }, new Types.ObjectId().toString());

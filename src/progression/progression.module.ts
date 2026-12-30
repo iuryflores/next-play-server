@@ -93,14 +93,31 @@ export class ProgressionService implements OnModuleInit, OnModuleDestroy {
   }
   async sync(owner: string, onlyIfDirty = false) {
     if (!onlyIfDirty) await markXpDirty(this.connection, owner);
-    const pending = this.inFlight.get(owner);
-    if (pending) await pending;
-    else {
-      const id = new Types.ObjectId(owner);
-      if (!await this.jobs().findOne({ _id: id }, { projection: { _id: 1 } })) await markXpDirty(this.connection, owner);
-      const job = await this.jobs().findOneAndUpdate({ _id: id, dirty: true, leaseUntil: { $lte: new Date() } }, { $set: { leaseUntil: new Date(Date.now() + 120000), leaseToken: randomUUID() } }, { returnDocument: 'after' });
-      if (job) await this.runJob(job);
-      else if (this.inFlight.has(owner)) await this.inFlight.get(owner);
+    const id = new Types.ObjectId(owner);
+    const jobs = this.jobs();
+    if (onlyIfDirty && !await jobs.findOne({ _id: id }, { projection: { _id: 1 } })) await markXpDirty(this.connection, owner);
+    const deadline = Date.now() + 2000;
+    for (;;) {
+      const pending = this.inFlight.get(owner);
+      if (pending) {
+        await pending;
+        // Uma alteração posterior à revisão em processamento pode continuar pendente.
+        if (Date.now() >= deadline) break;
+      }
+      const job = await jobs.findOneAndUpdate({ _id: id, dirty: true, leaseUntil: { $lte: new Date() } }, { $set: { leaseUntil: new Date(Date.now() + 120000), leaseToken: randomUUID() } }, { returnDocument: 'after' });
+      if (job) {
+        await this.runJob(job);
+        break;
+      }
+      // O Mongo pode confirmar a reserva antes de runJob registrar a promessa local.
+      // Também há reservas de outros processos. Uma reserva expirada ou com falha
+      // não deve prender a requisição durante os dois minutos de validade da fila.
+      const current = await jobs.findOne({ _id: id }, { projection: { dirty: 1, leaseToken: 1, leaseUntil: 1 } });
+      if (!current?.dirty || Date.now() >= deadline) break;
+      if (current.leaseUntil > new Date()) {
+        if (!current.leaseToken) break;
+        if (!this.inFlight.has(owner)) await new Promise(resolve => setTimeout(resolve, 50));
+      }
     }
     return this.state(owner);
   }
@@ -170,7 +187,7 @@ class ProgressionController {
   @ApiOkResponse({ type: ProgressionDto })
   async get(@Req() request: Request) { return this.service.state((await this.auth.forRequest(request)).id); }
   @Post('sync') @HttpCode(200)
-  @ApiOperation({ summary: 'Reconhecer atividades e histórico no XP', description: 'Idempotente. Não aceita XP do cliente. Filme 20, revisão concluída de filme 20, episódio regular distinto 5, hora completa assistida em filmes ou episódios 5, livro 50, jogo concluído 50, hora inteira jogada 2 (primeiras 100 por jogo), avaliação com nota ou sentimento 3 por obra concluída/episódio assistido e conquista concedida 25. Séries concluídas não dão bônus além dos episódios e do tempo conhecido. Horas de filme acumulam minutos das visualizações concluídas da mesma obra; horas de série somam episódios regulares distintos com duração no cache local. Não estima duração ausente nem consulta provedores externos. Repetições de episódios não dão créditos extras. Revisões em andamento não pontuam. Datas desconhecidas e arquivos contam; itens planejados não dão XP, exceto tempo jogado já informado. Alterações/exclusões não revogam créditos reconhecidos; recadastro da mesma identidade não duplica. Horas usam o maior total sincronizado por jogo. Sem histórico diário nem prêmios cosméticos nesta versão. changed=1 processa somente alterações pendentes; sem esse parâmetro, solicita reconciliação manual. Mudanças são enfileiradas e agrupadas; ranking lê créditos persistidos e pode refletir alterações com atraso de processamento.' })
+  @ApiOperation({ summary: 'Reconhecer atividades e histórico no XP', description: 'Idempotente. Não aceita XP do cliente. Filme 20, revisão concluída de filme 20, episódio regular distinto 5, hora completa assistida em filmes ou episódios 5, livro 50, jogo concluído 50, hora inteira jogada 2 (primeiras 100 por jogo), avaliação com nota ou sentimento 3 por obra concluída/episódio assistido e conquista concedida 25. Séries concluídas não dão bônus além dos episódios e do tempo conhecido. Horas de filme acumulam minutos das visualizações concluídas da mesma obra; horas de série somam episódios regulares distintos com duração no cache local. Não estima duração ausente nem consulta provedores externos. Repetições de episódios não dão créditos extras. Revisões em andamento não pontuam. Datas desconhecidas e arquivos contam; itens planejados não dão XP, exceto tempo jogado já informado. Alterações/exclusões não revogam créditos reconhecidos; recadastro da mesma identidade não duplica. Horas usam o maior total sincronizado por jogo. Sem histórico diário nem prêmios cosméticos nesta versão. changed=1 processa somente alterações pendentes; sem esse parâmetro, solicita reconciliação manual. Quando outro processo já reservou a conta, aguarda até dois segundos pela atualização antes de consultar o saldo persistido. Mudanças são enfileiradas e agrupadas; ranking lê créditos persistidos e pode refletir alterações com atraso de processamento.' })
   @ApiOkResponse({ type: ProgressionDto })
   @ApiResponse({ status: 400, description: 'Parâmetro changed inválido.' })
   @ApiResponse({ status: 403, description: 'Origem não permitida.' })
