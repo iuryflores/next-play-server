@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.0](https://github.com/iuryflores/next-play-server/compare/v1.2.0...v1.3.0) (2026-12-30)
+
+
+### Features
+
+* controla a visibilidade do perfil por amizade e protege links diretos ([6571d96](https://github.com/iuryflores/next-play-server/commit/6571d96a0404e39cd7567a152d9bfd6c13e3cd46))
+* remove o limite de favoritos no perfil social ([de12f5a](https://github.com/iuryflores/next-play-server/commit/de12f5a95300ba85585d030e91862f8918075ae2))
+
 ## [1.2.0](https://github.com/iuryflores/next-play-server/compare/v1.1.0...v1.2.0) (2026-11-27)
 
 
