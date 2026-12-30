@@ -3,7 +3,19 @@ import { Connection, Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import {recordPrivateActivity} from '../library/activity-history';
 
-export type SocialSettings = { _id: Types.ObjectId; publicProfile?: boolean; shareActivity?: boolean; backlogAlerts?: boolean; favoriteIds?: string[]; shareSince?: Date; bio?: string; tastes?: string; favoriteActors?: string[]; favoriteDirectors?: string[]; favoriteAuthors?: string[]; shareComparison?: boolean; shareFollowers?: boolean; followersSince?: Date; isCritic?: boolean };
+export const profileVisibilities = ['public', 'friends', 'private'] as const;
+export type ProfileVisibility = typeof profileVisibilities[number];
+
+// Contas antigas sem configuração continuam privadas, mesmo que já tenham favoritos.
+export function visibilityOf(row?: { profileVisibility?: ProfileVisibility; publicProfile?: boolean } | null): ProfileVisibility {
+  return row?.profileVisibility ?? (row?.publicProfile === true ? 'public' : 'private');
+}
+
+export function canViewProfile(visibility: ProfileVisibility, accepted: boolean) {
+  return visibility === 'public' || (visibility === 'friends' && accepted);
+}
+
+export type SocialSettings = { profileVisibility?: ProfileVisibility; _id: Types.ObjectId; publicProfile?: boolean; shareActivity?: boolean; backlogAlerts?: boolean; favoriteIds?: string[]; shareSince?: Date; bio?: string; tastes?: string; favoriteActors?: string[]; favoriteDirectors?: string[]; favoriteAuthors?: string[]; shareComparison?: boolean; shareFollowers?: boolean; followersSince?: Date; isCritic?: boolean };
 export async function activitySources(connection: Connection, viewer: string) {
   const friends = await friendSources(connection, viewer);
   const follows = await connection.collection('social_follows').find({ ownerId: new Types.ObjectId(viewer) }).toArray();
@@ -13,7 +25,7 @@ export async function activitySources(connection: Connection, viewer: string) {
   for (const profile of profiles) {
     const since = new Date(Math.max(new Date(profile.followersSince || 0).getTime(), new Date(follows.find(row => row.targetId.equals(profile._id))?.createdAt || 0).getTime()));
     const old = merged.get(profile._id.toString());
-    if (!old || since < old.since) merged.set(profile._id.toString(), { ownerId: profile._id, since });
+    if (!old || since < old.since) merged.set(profile._id.toString(), { ownerId: profile._id, since, friend: old?.friend ?? false });
   }
   return [...merged.values()];
 }
@@ -25,7 +37,7 @@ export async function friendSources(connection: Connection, viewer: string) {
   return settings.map(setting => {
     const link = links.find(link => link.sender === setting._id.toString() || link.receiver === setting._id.toString())!;
     // Um novo compartilhamento ou amizade não publica retroativamente atividades antigas.
-    return { ownerId: setting._id, since: new Date(Math.max(new Date(setting.shareSince || 0).getTime(), new Date(link.updatedAt || link.createdAt || 0).getTime())) };
+    return { ownerId: setting._id, friend: true, since: new Date(Math.max(new Date(setting.shareSince || 0).getTime(), new Date(link.updatedAt || link.createdAt || 0).getTime())) };
   });
 }
 export async function recordSocialActivity(connection: Connection, itemId: Types.ObjectId, type: SocialActivity['type'], sourceKey: string = randomUUID()) {

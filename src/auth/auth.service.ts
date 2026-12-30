@@ -111,6 +111,12 @@ export class AuthService implements OnModuleInit {
       if ((error as { code?: number }).code === 11000) throw new ConflictException('Não foi possível cadastrar este e-mail. Tente entrar na sua conta.');
       throw error;
     }
+    // O padrão vale só no cadastro. Nunca substitui escolhas feitas em outra sessão.
+    await this.users.db.collection('social_profiles').updateOne(
+      { _id: user._id },
+      { $setOnInsert: { profileVisibility: 'friends', publicProfile: false } },
+      { upsert: true },
+    );
     if (verificationRequired) {
       await this.confirmation.request(user.email);
       return { requiresVerification: true as const, message: 'Conta criada. Confirme seu e-mail para entrar.' };

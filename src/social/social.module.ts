@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, ForbiddenException, Get, Injecta
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import { ApiCookieAuth, ApiOkResponse, ApiOperation, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsString, MaxLength, Matches, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsString, MaxLength, Matches, ValidateIf } from 'class-validator';
 import { Transform } from 'class-transformer';
 import type { Request } from 'express';
 import { AuthModule } from '../auth/auth.module';
@@ -12,7 +12,7 @@ import { getConfig } from '../config';
 import { ProgressionModule } from '../progression/progression.module';
 import { levelFromXp } from '../progression/progression-rules';
 import { achievements } from '../achievements/achievement-rules';
-import { activitySources, SocialSettings, SocialActivity } from './social-store';
+import { canViewProfile, profileVisibilities, ProfileVisibility, visibilityOf, activitySources, SocialSettings, SocialActivity } from './social-store';
 class SocialSettingsDto {
   @ApiProperty({ required: false, description: 'Autoriza comparação agregada de gosto com amigos que também habilitaram esta opção. Não publica notas individuais.' })
   @ValidateIf((_o, value) => value !== undefined) @IsBoolean() shareComparison?: boolean;
@@ -30,7 +30,9 @@ class SocialSettingsDto {
   @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayMaxSize(10) @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteDirectors?: string[];
   @ApiProperty({ required: false, type: [String], maxItems: 10, description: 'Autores favoritos escolhidos explicitamente, até dez nomes.' })
   @ValidateIf((_o, value) => value !== undefined) @IsArray() @ArrayMaxSize(10) @ArrayUnique() @IsString({ each: true }) @MaxLength(100, { each: true }) @Matches(/\S/, { each: true }) favoriteAuthors?: string[];
-  @ApiProperty({ required: false, type: Boolean, description: 'Padrão false: perfil visível somente ao dono. true publica concluídos não arquivados e Top 10 para usuários autenticados. Não publica notas/anotações.' })
+  @ApiProperty({ required: false, enum: [...profileVisibilities], description: 'public: usuários autenticados, friends: amizades confirmadas, private: somente o dono. Novas contas começam em friends.' })
+  @ValidateIf((_o, v) => v !== undefined) @IsIn(profileVisibilities) profileVisibility?: ProfileVisibility;
+  @ApiProperty({ required: false, type: Boolean, deprecated: true, description: 'Compatibilidade: true corresponde a public e false a private. Se enviado com profileVisibility, deve corresponder a profileVisibility === public.' })
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() publicProfile?: boolean;
   @ApiProperty({ required: false, type: Boolean, description: 'Padrão false. Compartilha somente novas ações com amigos aceitos; reativar reinicia o período visível, sem histórico retroativo.' })
   @ValidateIf((_o, v) => v !== undefined) @IsBoolean() shareActivity?: boolean;
@@ -56,7 +58,8 @@ export class SocialService implements OnModuleInit {
   private id(id: string) { if (!/^[a-f0-9]{24}$/i.test(id)) throw new BadRequestException('Identificador inválido.'); return new Types.ObjectId(id); }
   async settings(owner: string) {
     const row = await this.connection.collection<SocialSettings>('social_profiles').findOne({ _id: this.id(owner) });
-    return { publicProfile: row?.publicProfile === true, shareActivity: row?.shareActivity === true, backlogAlerts: row?.backlogAlerts !== false, favoriteIds: row?.favoriteIds || [], bio: row?.bio || '', tastes: row?.tastes || '', favoriteActors: row?.favoriteActors || [], favoriteDirectors: row?.favoriteDirectors || [], favoriteAuthors: row?.favoriteAuthors || [], shareComparison: row?.shareComparison === true, shareFollowers: row?.shareFollowers === true, isCritic: row?.isCritic === true };
+    const profileVisibility = visibilityOf(row);
+    return { profileVisibility, publicProfile: profileVisibility === 'public', shareActivity: row?.shareActivity === true, backlogAlerts: row?.backlogAlerts !== false, favoriteIds: row?.favoriteIds || [], bio: row?.bio || '', tastes: row?.tastes || '', favoriteActors: row?.favoriteActors || [], favoriteDirectors: row?.favoriteDirectors || [], favoriteAuthors: row?.favoriteAuthors || [], shareComparison: row?.shareComparison === true, shareFollowers: row?.shareFollowers === true, isCritic: row?.isCritic === true };
   }
   async save(owner: string, dto: SocialSettingsDto) {
     const ownerId = this.id(owner);
@@ -67,7 +70,16 @@ export class SocialService implements OnModuleInit {
     const previous = await this.settings(owner);
     // Campos ausentes não podem virar null e apagar escolhas de outra atualização.
     const partial = Object.fromEntries(Object.entries(dto).filter(([, value]) => value !== undefined));
-    const changes = { ...partial, ...(dto.shareFollowers === true && !previous.shareFollowers || dto.publicProfile === true && !previous.publicProfile ? { followersSince: new Date() } : {}), ...(dto.shareActivity === true && !previous.shareActivity ? { shareSince: new Date() } : {}) };
+    // Mantém o indicador legado em sincronia para a busca pública e o feed de seguidores.
+    const visibility = dto.profileVisibility ?? (dto.publicProfile === undefined ? undefined : dto.publicProfile ? 'public' : 'private');
+    if (visibility !== undefined) {
+      if (dto.publicProfile !== undefined && dto.publicProfile !== (visibility === 'public')) {
+        throw new BadRequestException('Opções de privacidade incompatíveis.');
+      }
+      partial.profileVisibility = visibility;
+      partial.publicProfile = visibility === 'public';
+    }
+    const changes = { ...partial, ...(dto.shareFollowers === true && !previous.shareFollowers || visibility === 'public' && !previous.publicProfile ? { followersSince: new Date() } : {}), ...(dto.shareActivity === true && !previous.shareActivity ? { shareSince: new Date() } : {}) };
     await this.connection.collection<SocialSettings>('social_profiles').updateOne({ _id: ownerId }, { $set: changes }, { upsert: true });
     return this.settings(owner);
   }
@@ -79,7 +91,12 @@ export class SocialService implements OnModuleInit {
   async profile(viewer: string, id: string, before?: string) {
     const ownerId = this.id(id), own = viewer === ownerId.toString();
     const setting = await this.settings(id);
-    if (!own && !setting.publicProfile) throw new NotFoundException('Perfil privado ou não encontrado.');
+    // O link direto e cada página de resultados revalidam a amizade nos dois sentidos.
+    const target = ownerId.toString();
+    const accepted = !own && setting.profileVisibility === 'friends' && Boolean(await this.connection.collection('friendships').findOne({
+      status: 'accepted', $or: [{ sender: viewer, receiver: target }, { sender: target, receiver: viewer }],
+    }, { projection: { _id: 1 } }));
+    if (!own && !canViewProfile(setting.profileVisibility, accepted)) throw new NotFoundException('Perfil privado ou não encontrado.');
     const user = await this.connection.collection('users').findOne({ _id: ownerId }, { projection: { displayName: 1, avatar: 1, avatarKey: 1 } });
     if (!user) throw new NotFoundException('Perfil não encontrado.');
     // O perfil público usa créditos persistidos; não recalcula o histórico privado de outra pessoa.
@@ -95,7 +112,7 @@ export class SocialService implements OnModuleInit {
     const award = selected?.selectedId ? await this.connection.collection('achievement_awards').findOne({ ownerId, key: selected.selectedId }) : null;
     const badge = award ? achievements.find(row => row.id === award.key) : null;
     const [followersCount,followingCount,followsYou]=await Promise.all([this.connection.collection('social_follows').countDocuments({targetId:ownerId}),this.connection.collection('social_follows').countDocuments({ownerId}),this.connection.collection('social_follows').findOne({ownerId,targetId:this.id(viewer)})]);
-    return { followersCount,followingCount,followsYou:Boolean(followsYou), id: ownerId.toString(), mine: own, published: setting.publicProfile, bio: setting.bio, tastes: setting.tastes, favoriteActors: setting.favoriteActors, favoriteDirectors: setting.favoriteDirectors, favoriteAuthors: setting.favoriteAuthors, isCritic: setting.isCritic, shareComparison: setting.shareComparison, following: Boolean(await this.connection.collection('social_follows').findOne({ownerId: this.id(viewer), targetId: ownerId})), name: user.displayName || 'Player', avatar: user.avatarKey ? await this.avatars.signedUrl(user.avatarKey).catch(() => '') : user.avatar || '', ...levelFromXp(credits[0]?.xp || 0), achievement: badge ? { title: badge.title, family: badge.family } : null, totalCompleted: count[0]?.count || 0, favorites: await this.titles(viewer, ordered), completed: await this.titles(viewer, rows.slice(0, 30)), nextBefore: rows.length > 30 ? rows[29]._id.toString() : null };
+    return { followersCount,followingCount,followsYou:Boolean(followsYou), id: ownerId.toString(), mine: own, profileVisibility: setting.profileVisibility, published: setting.publicProfile, bio: setting.bio, tastes: setting.tastes, favoriteActors: setting.favoriteActors, favoriteDirectors: setting.favoriteDirectors, favoriteAuthors: setting.favoriteAuthors, isCritic: setting.isCritic, shareComparison: setting.shareComparison, following: Boolean(await this.connection.collection('social_follows').findOne({ownerId: this.id(viewer), targetId: ownerId})), name: user.displayName || 'Player', avatar: user.avatarKey ? await this.avatars.signedUrl(user.avatarKey).catch(() => '') : user.avatar || '', ...levelFromXp(credits[0]?.xp || 0), achievement: badge ? { title: badge.title, family: badge.family } : null, totalCompleted: count[0]?.count || 0, favorites: await this.titles(viewer, ordered), completed: await this.titles(viewer, rows.slice(0, 30)), nextBefore: rows.length > 30 ? rows[29]._id.toString() : null };
   }
   async share(owner:string,id:string){
     const ownerId=this.id(owner),itemId=this.id(id);
@@ -175,7 +192,7 @@ export class SocialService implements OnModuleInit {
     const titles = await this.titles(viewer, page.map(row => row.title));
     return { activities: await Promise.all(page.map(async (row, index) => {
       const user = users.find(user => user._id.equals(row.ownerId));
-      return { id: row._id.toString(), type: row.type, recordedAt: row.recordedAt, title: titles[index], actor: { id: row.ownerId.toString(), name: user?.displayName || 'Player', avatar: user?.avatarKey ? await this.avatars.signedUrl(user.avatarKey).catch(() => '') : user?.avatar || '', profileAvailable: profiles.some(profile => profile._id.equals(row.ownerId) && profile.publicProfile) } };
+      return { id: row._id.toString(), type: row.type, recordedAt: row.recordedAt, title: titles[index], actor: { id: row.ownerId.toString(), name: user?.displayName || 'Player', avatar: user?.avatarKey ? await this.avatars.signedUrl(user.avatarKey).catch(() => '') : user?.avatar || '', profileAvailable: profiles.some(profile => profile._id.equals(row.ownerId) && canViewProfile(visibilityOf(profile), sources.some(source => source.ownerId.equals(row.ownerId) && source.friend))) } };
     })), nextBefore: rows.length > 30 ? page[29]._id.toString() : null };
   }
 }
@@ -195,7 +212,7 @@ class SocialController {
   async follow(@Req() request: Request, @Param('id') id: string, @Body() dto: FollowDto) { return this.service.follow(await this.owner(request), id, dto.following); }
   @Get('profiles/:id/compare') @ApiOperation({ summary: 'Comparar gosto com amigo', description: 'Exige amizade aceita e shareComparison habilitado nas duas contas. Retorna somente contagens e percentuais agregados; sem notas individuais. ratingAgreement: 100*(1-média das diferenças absolutas/4), null sem notas em comum; genreOverlap é Jaccard entre gêneros consumidos.' })
   async compare(@Req() request: Request, @Param('id') id: string) { return this.service.compare(await this.owner(request), id); }
-  @Get('settings') @ApiOperation({ summary: 'Consultar opções sociais privadas', description: 'Padrões: perfil privado, atividades não compartilhadas e alertas de backlog habilitados. Favoritos são privados até publicar o perfil.' })
+  @Get('settings') @ApiOperation({ summary: 'Consultar opções sociais privadas', description: 'profileVisibility começa em friends nos novos cadastros. Contas anteriores mantêm public ou private. Atividades desativadas e alertas de backlog habilitados por padrão. Favoritos seguem a visibilidade do perfil.' })
   settings(@Req() request: Request) { return this.owner(request).then(owner => this.service.settings(owner)); }
   @Patch('settings') @ApiOperation({ summary: 'Alterar compartilhamento e Top 10', description: 'Atualização parcial persistida no MongoDB. Campos ausentes preservados. Publicar perfil e compartilhar atividades são escolhas independentes. Somente títulos próprios não arquivados podem entrar no Top 10.' })
   async save(@Req() request: Request, @Body() dto: SocialSettingsDto) { return this.service.save(await this.owner(request), dto); }
@@ -203,7 +220,7 @@ class SocialController {
   @ApiQuery({ name: 'before', required: false, type: String, description: 'nextBefore da página anterior.' })
   @ApiOkResponse({ description: 'activities: id, type, recordedAt, title (key/title/kind/coverUrl/year/catalogId/viewerItemId da sessão), actor (id/name/avatar/profileAvailable). nextBefore ou null.' })
   async feed(@Req() request: Request, @Query('before') before?: string) { return this.service.feed(await this.owner(request), before); }
-  @Get('profiles/:id') @ApiOperation({ summary: 'Perfil de consumo publicado para usuários do app', description: 'Exige sessão. Perfil não publicado retorna 404 para outras pessoas; o dono pode pré-visualizar. Retorna foto/nome, XP/nível, título de conquista, Top 10 ordenado e até 30 títulos concluídos não arquivados. Não inclui acervo possuído, anotações, notas individuais, sessões ou episódios. nextBefore pagina concluídos.' })
+  @Get('profiles/:id') @ApiOperation({ summary: 'Perfil de consumo conforme a visibilidade', description: 'Exige sessão. Retorna profileVisibility (public, friends ou private) e published (true apenas em public). O dono sempre tem acesso. friends exige amizade aceita, private restringe ao dono. Sem acesso retorna 404. Retorna foto/nome, XP/nível, título de conquista, Top 10 ordenado e até 30 títulos concluídos não arquivados. Não inclui acervo possuído, anotações, notas individuais, sessões ou episódios. nextBefore pagina concluídos.' })
   @ApiQuery({ name: 'before', required: false, type: String })
   async profile(@Req() request: Request, @Param('id') id: string, @Query('before') before?: string) { return this.service.profile(await this.owner(request), id, before); }
 }

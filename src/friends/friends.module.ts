@@ -1,3 +1,4 @@
+import { canViewProfile, SocialSettings, visibilityOf } from '../social/social-store';
 import { readTiming } from '../read-timing';
 import { rankingSummaries } from '../library/ranking-summary';
 import { saveNotification } from '../notifications/notification-store';
@@ -72,13 +73,15 @@ export class FriendsService implements OnModuleInit {
     // Só os totais são públicos. Consultas em lote evitam buscar o histórico privado de XP por usuário.
     const ownerIds = rankingIds.map(value => new Types.ObjectId(value));
     // Totais, XP e títulos públicos são independentes e não precisam somar cinco viagens ao banco.
-    const [completed, credits, summaries, profiles, awards] = await Promise.all([
+    const [completed, credits, summaries, privacy, profiles, awards] = await Promise.all([
       this.connection.collection('library_items').find({ ownerId: { $in: ownerIds }, $or: [{ kind: { $in: ['book', 'game', 'movie'] }, status: 'completed' }, { kind: 'game', playtimeMinutes: { $gt: 0 } }] }, { projection: { ownerId: 1, kind: 1, title: 1, year: 1, catalogId: 1, catalogKey: 1, status: 1, runtime: 1, playtimeMinutes: 1 } }).toArray(),
       this.connection.collection('user_xp_credits').aggregate<{ _id: Types.ObjectId; xp: number }>([
         { $match: { ownerId: { $in: ownerIds } } },
         { $group: { _id: '$ownerId', xp: { $sum: { $multiply: ['$units', '$rate'] } } } },
       ]).toArray(),
       rankingSummaries(this.connection, rankingIds),
+      // Uma consulta em lote evita buscar as preferências de cada participante separadamente.
+      this.connection.collection<SocialSettings>('social_profiles').find({ _id: { $in: ownerIds } }, { projection: { publicProfile: 1, profileVisibility: 1 } }).toArray(),
       this.connection.collection('achievement_profiles').find({ ownerId: { $in: users.map(user => user._id) } }, { projection: { ownerId: 1, selectedId: 1, peaks: 1 } }).toArray(),
       this.connection.collection('achievement_awards').find({ ownerId: { $in: users.map(user => user._id) } }, { projection: { ownerId: 1, key: 1 } }).toArray(),
     ]);
@@ -106,7 +109,8 @@ export class FriendsService implements OnModuleInit {
       counts.set(userId, entry);
     }
     const xpByOwner = new Map(credits.map(row => [row._id.toString(), row.xp]));
-    const ranked: { id: string; name: string; avatar: string; connection: { id: string; status: string; incoming: boolean } | null; me: boolean; minutes: number; movieMinutes: number; gameMinutes: number; movies: number; episodes: number; books: number; games: number; xp: number; level: number; incomplete: boolean; achievement: ReturnType<typeof achievement> }[] = [];
+    const visibility = new Map(privacy.map(row => [row._id.toString(), visibilityOf(row)]));
+    const ranked: { id: string; profileAvailable: boolean; name: string; avatar: string; connection: { id: string; status: string; incoming: boolean } | null; me: boolean; minutes: number; movieMinutes: number; gameMinutes: number; movies: number; episodes: number; books: number; games: number; xp: number; level: number; incomplete: boolean; achievement: ReturnType<typeof achievement> }[] = [];
     // As leituras informativas independentes usam lotes pequenos, sem esperar cada pessoa em sequência.
     for (let offset = 0; offset < rankingIds.length; offset += 4) {
       await Promise.all(rankingIds.slice(offset, offset + 4).map(async userId => {
@@ -116,7 +120,7 @@ export class FriendsService implements OnModuleInit {
       const avatar = user?.avatarKey ? await this.avatars.signedUrl(user.avatarKey).catch(() => '') : user?.avatar || '';
       const link = links.find(link => link.sender === userId || link.receiver === userId);
       const xp = xpByOwner.get(userId) || 0;
-      ranked.push({ id: userId, name: name(userId), avatar, connection: userId !== id && link ? { id: link._id.toString(), status: link.status, incoming: link.receiver === id } : null, me: userId === id, minutes: stats.minutes, movieMinutes: [...(counts.get(userId)?.movies.values() || [])].reduce((sum, value) => sum + value, 0), gameMinutes: counts.get(userId)?.gameMinutes || 0, movies: counts.get(userId)?.movies.size || 0, episodes: stats.episodes, books: counts.get(userId)?.books.size || 0, games: counts.get(userId)?.games.size || 0, xp, level: levelFromXp(xp).level, incomplete: stats.missingRuntime > 0 || stats.pendingSeries > 0, achievement: achievement(userId) });
+      ranked.push({ id: userId, profileAvailable: userId === id || canViewProfile(visibility.get(userId) ?? 'private', link?.status === 'accepted'), name: name(userId), avatar, connection: userId !== id && link ? { id: link._id.toString(), status: link.status, incoming: link.receiver === id } : null, me: userId === id, minutes: stats.minutes, movieMinutes: [...(counts.get(userId)?.movies.values() || [])].reduce((sum, value) => sum + value, 0), gameMinutes: counts.get(userId)?.gameMinutes || 0, movies: counts.get(userId)?.movies.size || 0, episodes: stats.episodes, books: counts.get(userId)?.books.size || 0, games: counts.get(userId)?.games.size || 0, xp, level: levelFromXp(xp).level, incomplete: stats.missingRuntime > 0 || stats.pendingSeries > 0, achievement: achievement(userId) });
       }));
     }
     timing.mark('perfis_e_fotos');
@@ -141,7 +145,7 @@ class FriendsController {
     return (await this.auth.me(typeof token === 'string' ? token : undefined)).id;
   }
   @Get()
-  @ApiOperation({ summary: 'Listar amigos ou todos os usuários e seu ranking', description: 'Requer sessão. Retorna code, name, connections (amizades e pedidos) e ranking do escopo solicitado, incluindo posição, movimento, nome público, avatar (URL temporária ou foto legada; vazio se indisponível), connection (id/status/incoming ou null), minutes (minutos em séries), movieMinutes (minutos conhecidos dos filmes concluídos distintos, sem somar revisões), movies (filmes concluídos distintos), gameMinutes (tempo registrado em jogos em qualquer status, incluindo arquivados), episódios, books (livros lidos distintos), games (jogos concluídos distintos), xp (XP total já reconhecido e persistido), level (nível geral correspondente) e achievement (título escolhido e progresso ou null). Não retorna emails, coleção, avaliações ou evidências de conquistas. Contagens incluem arquivados, excluem planejados/em andamento e não expõem nomes de obras. Atividades e histórico são reconhecidos pela fila em segundo plano, sem depender de login recente. Esta consulta somente lê os créditos persistidos; mudanças podem aparecer com atraso de processamento. O reconhecimento é idempotente e não aceita pontos do cliente; apenas créditos novos ou horas adicionais são gravados. Ordena por XP total decrescente. XP igual compartilha a colocação (1, 1, 3); nome e ID apenas estabilizam a exibição, sem desempatar pontos. Tempos são informativos. Filmes sem duração contam em movies, mas não em movieMinutes. Cópias do mesmo filme não duplicam tempo nem quantidade; usa a maior duração conhecida entre elas. Os escopos têm históricos de movimento por XP independentes, reiniciados na troca de critério para não comparar com o antigo ranking por tempo.' })
+  @ApiOperation({ summary: 'Listar amigos ou todos os usuários e seu ranking', description: 'Requer sessão. Retorna code, name, connections (amizades e pedidos) e ranking do escopo solicitado, incluindo posição, movimento, nome público, profileAvailable (booleano, verdadeiro para o próprio usuário, perfil público ou amizade confirmada em perfil restrito a amigos), avatar (URL temporária ou foto legada; vazio se indisponível), connection (id/status/incoming ou null), minutes (minutos em séries), movieMinutes (minutos conhecidos dos filmes concluídos distintos, sem somar revisões), movies (filmes concluídos distintos), gameMinutes (tempo registrado em jogos em qualquer status, incluindo arquivados), episódios, books (livros lidos distintos), games (jogos concluídos distintos), xp (XP total já reconhecido e persistido), level (nível geral correspondente) e achievement (título escolhido e progresso ou null). Não retorna emails, coleção, avaliações ou evidências de conquistas. Contagens incluem arquivados, excluem planejados/em andamento e não expõem nomes de obras. Atividades e histórico são reconhecidos pela fila em segundo plano, sem depender de login recente. Esta consulta somente lê os créditos persistidos; mudanças podem aparecer com atraso de processamento. O reconhecimento é idempotente e não aceita pontos do cliente; apenas créditos novos ou horas adicionais são gravados. Ordena por XP total decrescente. XP igual compartilha a colocação (1, 1, 3); nome e ID apenas estabilizam a exibição, sem desempatar pontos. Tempos são informativos. Filmes sem duração contam em movies, mas não em movieMinutes. Cópias do mesmo filme não duplicam tempo nem quantidade; usa a maior duração conhecida entre elas. Os escopos têm históricos de movimento por XP independentes, reiniciados na troca de critério para não comparar com o antigo ranking por tempo.' })
   @ApiOkResponse({ description: 'Perfil da sessão, conexões, rankingMetric=xp e ranking do escopo friends (padrão) ou all, ordenado por XP e com posição compartilhada nos empates.' })
   async list(@Req() request: Request, @Query() query: FriendsQueryDto) { return this.friends.list(await this.owner(request), request.get('X-Ranking-Visit'), query.scope); }
   @Post('profile') @HttpCode(204) async profile(@Req() request: Request, @Body() dto: FriendProfileDto) { await this.friends.profile(await this.owner(request), dto.name); }

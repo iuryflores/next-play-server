@@ -17,14 +17,22 @@ test('média anônima, feed consentido, perfil/Top 4 e alertas de backlog preser
   const json = async (path, user) => { const r = await call(path, 'GET', user); assert.equal(r.status, 200, await r.clone().text()); return r.json(); };
   const register = async name => { const r = await call('/auth/register', 'POST', null, { email: name + '@example.test', password: 'Long-test-password-123!' }); assert.equal(r.status, 201); return { id: (await r.json()).user.id, cookie: r.headers.get('set-cookie').split(';')[0] }; };
   const a = await register('social-a'), b = await register('social-b'), c = await register('social-c');
+  const settings = async (user, value) => { const r = await call('/social/settings', 'PATCH', user, value); assert.equal(r.status, 200, await r.clone().text()); return r.json(); };
+  // Simula perfis anteriores aos três níveis, inclusive contas que nunca abriram as opções.
+  const legacy = db.collection('social_profiles'), key = { _id: new Types.ObjectId(c.id) };
+  await legacy.deleteOne(key);
+  assert.equal((await json('/social/settings', c)).profileVisibility, 'private');
+  for (const publicProfile of [true, false]) {
+    await legacy.replaceOne(key, { publicProfile }, { upsert: true });
+    assert.equal((await settings(c, { bio: 'Teste' })).profileVisibility, publicProfile ? 'public' : 'private');
+  }
   const add = async (user, title, extra = {}) => { const r = await call('/library', 'POST', user, { title, kind: 'movie', status: 'planned', notes: 'PRIVATE NOTE', ...extra }); assert.equal(r.status, 201, await r.clone().text()); return (await r.json()).item; };
   const patch = async (user, item, status, extra = {}) => { const r = await call('/library/' + item.id, 'PATCH', user, { title: item.title, kind: item.kind, status, notes: 'PRIVATE NOTE', ...extra }); assert.equal(r.status, 200, await r.clone().text()); return (await r.json()).item; };
-  const settings = async (user, value) => { const r = await call('/social/settings', 'PATCH', user, value); assert.equal(r.status, 200, await r.clone().text()); return r.json(); };
   assert.equal((await call('/social/feed')).status, 401);
-  assert.deepEqual(await json('/social/settings', a), { publicProfile: false, shareActivity: false, backlogAlerts: true, favoriteIds: [], bio: '', tastes: '', favoriteActors: [], favoriteDirectors: [], favoriteAuthors: [], shareComparison: false, shareFollowers: false, isCritic: false });
+  assert.deepEqual(await json('/social/settings', a), { profileVisibility: 'friends', publicProfile: false, shareActivity: false, backlogAlerts: true, favoriteIds: [], bio: '', tastes: '', favoriteActors: [], favoriteDirectors: [], favoriteAuthors: [], shareComparison: false, shareFollowers: false, isCritic: false });
   assert.equal((await call('/social/feed?before=bad', 'GET', b)).status, 400);
   assert.equal((await call('/social/settings', 'PATCH', a, { publicProfile: true }, 'https://evil.example')).status, 403);
-  for (const body of [{ publicProfile: null }, { shareActivity: 'yes' }, { backlogAlerts: 1 }, { favoriteIds: null }, { favoriteIds: ['bad'] }, { favoriteIds: Array(5).fill('a'.repeat(24)) }]) assert.equal((await call('/social/settings', 'PATCH', a, body)).status, 400);
+  for (const body of [{ profileVisibility: null }, { profileVisibility: 'other' }, { profileVisibility: 'friends', publicProfile: true }, { publicProfile: null }, { shareActivity: 'yes' }, { backlogAlerts: 1 }, { favoriteIds: null }, { favoriteIds: ['bad'] }, { favoriteIds: Array(5).fill('a'.repeat(24)) }]) assert.equal((await call('/social/settings', 'PATCH', a, body)).status, 400);
   const rated = await add(a, 'Avaliação compartilhada', { status: 'completed', stars: 5, completedOn: '2020-01-01' });
   await add(b, 'Avaliação compartilhada', { status: 'completed', stars: 2, watchedDateUnknown: true });
   let page = await json('/library/' + rated.id + '/community', a); assert.equal(page.ratingSummary.average, 3.5); assert.equal(page.ratingSummary.count, 2); assert.equal(page.ratingSummary.distribution.reduce((sum, row) => sum + row.count, 0), 2);
@@ -115,7 +123,12 @@ test('média anônima, feed consentido, perfil/Top 4 e alertas de backlog preser
   feed = await json('/social/feed', b); assert.equal(feed.activities.length, 30); assert.ok(feed.nextBefore); const nextFeed = await json('/social/feed?before=' + feed.nextBefore, b); assert.equal(new Set([...feed.activities, ...nextFeed.activities].map(row => row.id)).size, feed.activities.length + nextFeed.activities.length);
   for (const value of [feed, profile]) for (const secret of ['PRIVATE NOTE', '@example.test', 'recipientIds', 'sourceKey', 'gameSessions', 'favoriteCharacter']) assert.equal(JSON.stringify(value).includes(secret), false);
   await settings(a, { publicProfile: false }); assert.equal((await call('/social/profiles/' + a.id, 'GET', c)).status, 404);
+  await settings(a, { profileVisibility: 'friends' });
+  assert.equal((await json('/social/profiles/' + a.id, b)).profileVisibility, 'friends');
+  assert.equal((await call('/social/profiles/' + a.id, 'GET', c)).status, 404);
   assert.equal((await call('/friends/' + link.id, 'DELETE', b)).status, 204); assert.equal((await json('/social/feed', b)).activities.length, 0);
   assert.equal((await json('/notifications', b)).items.filter(row => row.kind === 'friend-activity').every(row => !row.friendActivity.available), true);
+  // Um cursor salvo também perde acesso ao remover a amizade.
+  assert.equal((await call('/social/profiles/' + a.id + '?before=' + profile.nextBefore, 'GET', b)).status, 404);
   const spec = await json('/docs-json', a); assert.equal(spec.components.schemas.SocialSettingsDto.properties.favoriteIds.maxItems, 10); assert.ok(spec.components.schemas.NotificationDto.properties.kind.enum.includes('friend-activity'));
 });

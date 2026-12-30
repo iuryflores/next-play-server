@@ -34,6 +34,8 @@ test('friend acceptance gates rankings, ranks XP fairly and supports removal', a
   assert.equal((await call('/friends/requests', 'POST', { code: b.id }, a.cookie, 'https://evil.example')).status, 403);
   assert.equal((await call('/friends/requests', 'POST', { code: b.id }, a.cookie)).status, 204);
   assert.equal((await call('/friends/requests', 'POST', { code: a.id }, b.cookie)).status, 409);
+  // Pedido pendente não libera o link, nem para quem recebeu o convite.
+  assert.equal((await call('/social/profiles/' + a.id, 'GET', undefined, b.cookie)).status, 404);
   let data = await (await call('/friends', 'GET', undefined, a.cookie)).json();
   const id = data.connections[0].id; assert.equal(data.ranking.length, 1); assert.equal(data.name, 'Alex'); assert.ok(!JSON.stringify(data).includes('@'));
   assert.equal((await call('/friends/' + id + '/accept', 'POST', undefined, a.cookie)).status, 404);
@@ -45,6 +47,19 @@ test('friend acceptance gates rankings, ranks XP fairly and supports removal', a
   await db.collection('series_seasons').insertOne({ catalogId: 'tmdb:series:22', number: 1, episodes: [{ number: 1, runtime: 45 }, { number: 2 }] });
   await db.collection('episode_progress').insertMany([{ itemId, season: 1, episode: 1, watchedAt: new Date() }, { itemId, season: 1, episode: 2, watchedAt: new Date() }]);
   await xp.sync(b.id);
+  // Contas novas permitem acesso nos dois sentidos até restringir o perfil.
+  assert.equal(data.ranking.find(row => row.id === b.id).profileAvailable, true);
+  for (const [owner, viewer] of [[a, b], [b, a]]) {
+    assert.equal((await call('/social/profiles/' + owner.id, 'GET', undefined, viewer.cookie)).status, 200);
+  }
+  assert.equal((await call('/social/profiles/' + b.id, 'GET', undefined, c.cookie)).status, 404);
+  assert.equal((await call('/social/settings', 'PATCH', { profileVisibility: 'private' }, b.cookie)).status, 200);
+  data = await (await call('/friends', 'GET', undefined, a.cookie)).json();
+  assert.equal(data.ranking.find(row => row.id === a.id).profileAvailable, true);
+  assert.equal(data.ranking.find(row => row.id === b.id).profileAvailable, false);
+  assert.equal((await call('/social/profiles/' + b.id, 'GET', undefined, a.cookie)).status, 404);
+  assert.equal((await call('/social/settings', 'PATCH', { publicProfile: true }, b.cookie)).status, 200);
+  assert.equal((await call('/social/profiles/' + b.id, 'GET', undefined, a.cookie)).status, 200);
   const readsBeforeRanking = xpReads;
   data = await (await call('/friends', 'GET', undefined, a.cookie)).json();
   assert.equal(data.ranking[0].id, b.id);
@@ -54,6 +69,8 @@ test('friend acceptance gates rankings, ranks XP fairly and supports removal', a
   await db.collection('achievement_profiles').insertOne({ownerId:new Types.ObjectId(b.id),selectedId:'cinephile-100',peaks:{movies:338}});
   await db.collection('achievement_awards').insertOne({ownerId:new Types.ObjectId(b.id),key:'cinephile-100',unlockedAt:new Date(),evidence:['Evidência privada']});
   const global=await (await call('/friends?scope=all','GET',undefined,a.cookie)).json();
+  assert.equal(global.ranking.find(row => row.id === b.id).profileAvailable, true);
+  assert.equal(global.ranking.find(row => row.id === c.id).profileAvailable, false);
   assert.equal(global.ranking.length,3,'ranking geral inclui usuários sem amizade');
   assert.deepEqual(global.ranking.map(row=>row.rank),[1,2,2],'XP igual compartilha a colocação nos dois escopos');
   assert.equal(global.ranking[0].id,b.id);
