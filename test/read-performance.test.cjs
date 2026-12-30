@@ -6,13 +6,15 @@ const { rankingSummaries } = require('../dist/library/ranking-summary');
 const { AchievementsService } = require('../dist/achievements/achievements.module');
 const { FriendsService } = require('../dist/friends/friends.module');
 
-test('ranking inicia cinco leituras independentes antes de aguardar resultados', { timeout: 2000 }, async () => {
+test('ranking inicia seis leituras independentes antes de aguardar resultados', { timeout: 2000 }, async () => {
   const owner = new Types.ObjectId();
+  // A consulta de visibilidade deve começar junto com as demais, sem depender do número de amigos.
+  const expected = new Set(['consumption', 'series', 'xp', 'social_profiles', 'achievement_profiles', 'achievement_awards']);
   const started = new Set(), releases = [];
   const read = name => {
     started.add(name);
     const pending = new Promise(resolve => releases.push(() => resolve([])));
-    if (started.size === 5) releases.forEach(resolve => resolve());
+    if (started.size === expected.size) releases.forEach(resolve => resolve());
     return pending;
   };
   const db = { name: 'parallel-read-test', collection: name => ({
@@ -23,7 +25,7 @@ test('ranking inicia cinco leituras independentes antes de aguardar resultados',
   }) };
   const model = { find: () => ({ sort: () => ({ lean: () => ({ exec: async () => [] }) }) }) };
   const result = await new FriendsService(model, db, { signedUrl: () => assert.fail() }).list(String(owner), 'visit');
-  assert.equal(started.size, 5);
+  assert.deepEqual(started, expected);
   assert.equal(result.ranking.length, 1);
   assert.equal(result.ranking[0].xp, 0);
 });
