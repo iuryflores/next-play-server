@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.0](https://github.com/iuryflores/next-play-server/compare/v1.5.0...v1.6.0) (2026-12-30)
+
+
+### Features
+
+* permite solicitar e autorizar comparação por amizade sem abrir o perfil ([1cfd1c2](https://github.com/iuryflores/next-play-server/commit/1cfd1c2ecf0749c81f090d488b21ca1a79961da1))
+
+
+### Bug Fixes
+
+* aguarda a sincronização concorrente antes de consultar o saldo de XP ([e5b9e65](https://github.com/iuryflores/next-play-server/commit/e5b9e653b3ab719f4a65a0cdc9d086e7fd27f2db))
+
 ## [1.5.0](https://github.com/iuryflores/next-play-server/compare/v1.4.0...v1.5.0) (2026-12-30)
 
 
