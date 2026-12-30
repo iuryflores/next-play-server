@@ -12,6 +12,10 @@ const { Types } = require('mongoose');
 
 test('histórico atômico de jogos: novas alterações, início por horas/sessão, arquivos, isolamento e paginação', async t => {
   const app = await createApp(); await app.listen(0, '127.0.0.1');
+  // O cenário registra horas reais de jogo. Isolamos o processamento assíncrono de XP
+  // para verificar apenas se as gravações do histórico concedem créditos diretamente.
+  const { ProgressionService } = require('../dist/progression/progression.module');
+  app.get(ProgressionService).onModuleDestroy();
   const base = await app.getUrl(), db = app.get(getConnectionToken());
   t.after(async () => { try { assert.match(database, /^nextplay_status_history_test_[a-f0-9]{32}$/); assert.equal(db.name, database); await db.dropDatabase(); } finally { await app.close(); } });
   const call = (path, method = 'GET', cookie, body, origin = process.env.CLIENT_ORIGIN) => fetch(base + '/api' + path, { method, headers: { origin, ...(cookie ? { cookie } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
