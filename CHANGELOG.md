@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/iuryflores/next-play-server/compare/v1.6.0...v1.7.0) (2026-12-31)
+
+
+### Features
+
+* permitir múltiplas emoções e personagens favoritos por avaliação ([63925a9](https://github.com/iuryflores/next-play-server/commit/63925a9f8c6af2be1f25311151d29387231d6fdc))
+
 ## [1.6.0](https://github.com/iuryflores/next-play-server/compare/v1.5.0...v1.6.0) (2026-12-30)
 
 
