@@ -22,7 +22,7 @@ test('actor rankings combine roles, separate media, respect episode cast and exc
   ]);
   const member = (id, character) => ({ id: `${id}:${character}`, actor: `Actor ${id}`, character, photo: '' });
   await db.collection('catalog_cast').insertMany([
-    { _id: 'tmdb:movie:1:en-US:all:all', cast: [member(10, 'Hero')] },
+    { _id: 'tmdb:movie:1:en-US:all:all', cast: [member(10, 'Hero'), member(30, 'Friend')] },
     { _id: 'tmdb:movie:1:pt-BR:all:all', cast: [member(10, 'Hero')] },
     { _id: 'tmdb:movie:2:en-US:all:all', cast: [member(10, 'Villain')] },
     { _id: 'tmdb:series:3:en-US:all:all', cast: [member(10, 'Lead'), member(20, 'Lead')] },
@@ -48,7 +48,18 @@ test('actor rankings combine roles, separate media, respect episode cast and exc
   await assert.rejects(() => episodes.watch(owner.toString(), ids[2].toString(), { season: 1, episode: 1, watched: true, favoriteCharacter: 'Lead', favoriteCastId: '999:Lead' }), error => error.getStatus() === 400);
   await library.update(owner.toString(), ids[0].toString(), { title: 'Movie A', kind: 'movie', status: 'completed', favoriteCharacter: 'Hero', favoriteCastId: '10:Hero' });
   assert.equal((await db.collection('library_items').findOne({ _id: ids[0] })).favoriteActorId, '10');
+  // A primeira escolha é espelhada no formato legado sem duplicar a contagem.
+  const movie = { title: 'Movie A', kind: 'movie', status: 'completed' };
+  const favorites = [
+    { favoriteCharacter: 'Hero', favoriteCastId: '10:Hero' },
+    { favoriteCharacter: 'Friend', favoriteCastId: '30:Friend' },
+  ];
+  await library.update(owner.toString(), ids[0].toString(), { ...movie, favoriteCharacters: [...favorites, favorites[0]] });
+  const multi = await library.stats(owner.toString());
+  assert.equal(multi.preferences.characters.find(entry => entry.name === 'Hero').count, 1);
+  assert.equal(multi.preferences.actors.find(actor => actor.id === '30').count, 1);
   await db.collection('catalog_cast').deleteMany({});
+  await library.update(owner.toString(), ids[0].toString(), { ...movie, favoriteCharacters: [favorites[0]] });
   const persistent = await library.stats(owner.toString());
   assert.equal(persistent.preferences.actors.find(actor => actor.kind === 'series').count, 4);
   assert.equal(persistent.preferences.actors.find(actor => actor.kind === 'movie').count, 1);

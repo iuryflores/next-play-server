@@ -1,8 +1,9 @@
+import { feelingFields, reviewFeelings } from '../library/review-feelings';
 import { recordSocialActivity } from '../social/social-store';
 import {recordPrivateActivity} from '../library/activity-history';
 import { viewingProgressId, finishViewing } from '../rewatches/rewatches.module';
 import { ApiProperty, ApiHeader, ApiTags, ApiCookieAuth, ApiOperation } from '@nestjs/swagger';
-import { voteIdentity, emptyVoteIdentity } from '../library/vote-identity';
+import { ReviewChoicesDto, voteFields, emptyVoteIdentity, publicVotes, voteSchema, type SavedVote } from '../library/vote-identity';
 import { Body, BadRequestException, ConflictException, Controller, ForbiddenException, Get, Injectable, Module, NotFoundException, OnModuleInit, Param, Patch, Post, Req } from '@nestjs/common';
 import { InjectConnection, InjectModel, MongooseModule, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
@@ -37,6 +38,8 @@ class Progress {
   @Prop({ enum: ['individual', 'bulk'] }) watchOrigin?: string;
   @Prop({ default: 0, min: 0, max: 5 }) stars!: number;
   @Prop({ default: '' }) feeling!: string;
+  @Prop({ type: [String], default: undefined }) feelings?: string[];
+  @Prop({ type: [voteSchema], default: undefined }) favoriteCharacters?: SavedVote[];
   @Prop({ default: '', maxlength: 100 }) favoriteCharacter!: string;
   @Prop({ default: '' }) favoriteCastId!: string;
   @Prop({ default: '' }) favoriteActorId!: string;
@@ -48,17 +51,12 @@ ProgressSchema.index({ itemId: 1, season: 1, episode: 1 }, { unique: true });
 class ImportDto { @ApiProperty({ type: Number, required: false, minimum: 0, maximum: 10000 })
   @IsOptional() @IsInt() @Min(0) @Max(10000) season?: number; @ApiProperty({ type: Boolean, required: false })
   @IsOptional() @IsBoolean() refresh?: boolean; }
-class ReviewDto {
+class ReviewDto extends ReviewChoicesDto {
   @ApiProperty({ type: Boolean, required: false, description: 'Data de consumo desconhecida: watchedAt fica null; recordedAt guarda o registro. O episódio continua assistido e conta para totais/XP, mas não para metas diárias. Omitir preserva a data existente. Em lotes aplica apenas aos novos registros.' })
   @ValidateIf((_object, value) => value !== undefined) @IsBoolean() watchedDateUnknown?: boolean;
   @ApiProperty({ type: Number, required: false, minimum: 0, maximum: 5 })
   @IsOptional() @IsInt() @Min(0) @Max(5) stars?: number;
-  @ApiProperty({ type: String, required: false, enum: ['', 'loved', 'liked', 'neutral', 'disliked', 'scared', 'happy', 'amused', 'sad', 'surprised', 'excited', 'moved', 'bored'] })
-  @IsOptional() @IsIn(['', 'loved', 'liked', 'neutral', 'disliked', 'scared', 'happy', 'amused', 'sad', 'surprised', 'excited', 'moved', 'bored']) feeling?: string;
-  @ApiProperty({ type: String, required: false, maxLength: 100 })
-  @IsOptional() @IsString() @MaxLength(100) favoriteCharacter?: string;
-  @ApiProperty({ type: String, required: false, maxLength: 500 })
-  @IsOptional() @IsString() @MaxLength(500) favoriteCastId?: string;
+
 }
 class BulkWatchDto extends ReviewDto {
   @ApiProperty({ type: String, required: true, enum: ['season', 'series', 'through'] })
@@ -145,13 +143,17 @@ export class EpisodesService implements OnModuleInit {
     const votes = await this.progress.aggregate<{ _id: { season: number; episode: number; character: string }; name: string; count: number }>([
       // Usa o índice por itemId antes de agrupar votos, sem varrer avaliações de todas as séries.
       { $match: { itemId: { $in: participants.map(row => row._id) }, favoriteCharacter: { $type: 'string', $ne: '' } } },
-      { $group: { _id: { season: '$season', episode: '$episode', character: { $toLower: { $trim: { input: '$favoriteCharacter' } } } }, name: { $first: '$favoriteCharacter' }, count: { $sum: 1 } } },
+      // Desdobra os favoritos sem somar novamente o primeiro voto espelhado para clientes antigos.
+      { $project: { season: 1, episode: 1, names: { $ifNull: ['$favoriteCharacters.favoriteCharacter', ['$favoriteCharacter']] } } },
+      { $unwind: '$names' },
+      { $group: { _id: { season: '$season', episode: '$episode', character: { $toLower: { $trim: { input: '$names' } } } }, name: { $first: '$names' }, reviews: { $addToSet: '$_id' } } },
+      { $project: { name: 1, count: { $size: '$reviews' } } },
       { $sort: { count: -1, name: 1 } },
     ]);
     const watched = new Map(progress.map(row => [row.season + ':' + row.episode, row]));
     return { supported: true, seasons: seasons.map(season => ({ number: season.number, name: season.name, total: season.total, loaded: season.loaded, episodes: [...season.episodes].sort((a, b) => a.number - b.number).map(episode => {
       const review = watched.get(season.number + ':' + episode.number);
-      return { ...episode, watched: Boolean(review), watchedDateUnknown: Boolean(review?.watchedDateUnknown), watchedAt: review?.watchedAt || null, stars: review?.stars || 0, feeling: review?.feeling || '', favoriteCharacter: review?.favoriteCharacter || '', favoriteCastId: review?.favoriteCastId || '', votes: votes.filter(vote => vote._id.season === season.number && vote._id.episode === episode.number).slice(0, 10).map(vote => ({ name: vote.name, count: vote.count })) };
+      return { ...episode, watched: Boolean(review), watchedDateUnknown: Boolean(review?.watchedDateUnknown), watchedAt: review?.watchedAt || null, stars: review?.stars || 0, feeling: review?.feeling || '', feelings: reviewFeelings(review), favoriteCharacters: publicVotes(review), favoriteCharacter: review?.favoriteCharacter || '', favoriteCastId: review?.favoriteCastId || '', votes: votes.filter(vote => vote._id.season === season.number && vote._id.episode === episode.number).slice(0, 10).map(vote => ({ name: vote.name, count: vote.count })) };
     }) })) };
   }
   async import(ownerId: string, id: string, dto: ImportDto, readBack = true) {
@@ -197,8 +199,8 @@ export class EpisodesService implements OnModuleInit {
     const episodes = seasons.flatMap(season => season.episodes.filter(episode => (!episode.airDate || episode.airDate <= today) && (dto.scope !== 'through' || season.number < dto.season! || episode.number <= dto.episode!)).map(episode => ({ season: season.number, episode: episode.number })));
     if (!episodes.length) throw new BadRequestException('Nenhum episódio já lançado nesta seleção.');
     const now = new Date();
-    const identity = dto.scope === 'season' && dto.favoriteCharacter?.trim() ? await voteIdentity(this.connection, item.catalogId, dto.favoriteCharacter.trim(), dto.favoriteCastId) : {};
-    await this.progress.bulkWrite(episodes.map(episode => ({ updateOne: { filter: { itemId: viewingProgressId(item), ...episode }, update: { $setOnInsert: { itemId: viewingProgressId(item), ...episode, watchedAt: dto.watchedDateUnknown ? null : now, recordedAt: now, watchedDateUnknown: dto.watchedDateUnknown || false, watchOrigin: 'bulk' }, ...(dto.scope === 'season' && dto.favoriteCharacter?.trim() ? { $set: { favoriteCharacter: dto.favoriteCharacter.trim(), ...identity } } : {}) }, upsert: true } })));
+    const identity = dto.scope === 'season' ? await voteFields(this.connection, item.catalogId, dto) : undefined;
+    await this.progress.bulkWrite(episodes.map(episode => ({ updateOne: { filter: { itemId: viewingProgressId(item), ...episode }, update: { $setOnInsert: { itemId: viewingProgressId(item), ...episode, watchedAt: dto.watchedDateUnknown ? null : now, recordedAt: now, watchedDateUnknown: dto.watchedDateUnknown || false, watchOrigin: 'bulk' }, ...(identity?.favoriteCharacters.length ? { $set: identity } : {}) }, upsert: true } })));
     if (dto.scope === 'series' && item.rewatchActiveId) await finishViewing(this.connection, item, dto.watchedDateUnknown);
     else if (dto.scope === 'series') {
       const changed = await this.connection.collection('library_items').updateOne({ _id: item._id, status: item.status }, { $set: { status: 'completed', watchedDateUnknown: item.status === 'completed' ? Boolean(item.watchedDateUnknown) : Boolean(dto.watchedDateUnknown), completedOn: (item.status === 'completed' ? item.watchedDateUnknown : dto.watchedDateUnknown) ? null : item.completedOn || today, completedAt: item.completedAt || now, episodesCompletedAt: now, updatedAt: now } });
@@ -209,7 +211,7 @@ export class EpisodesService implements OnModuleInit {
       if (changed.modifiedCount) await recordSocialActivity(this.connection, item._id, 'started');
     }
     await recordPrivateActivity(this.connection,item as any,dto.scope==='season'?`season-watched:S${dto.season}`:'episodes-watched');
-    if (dto.scope === 'through') return this.watch(ownerId, id, { season: dto.season!, episode: dto.episode!, watched: true, stars: dto.stars, feeling: dto.feeling, favoriteCharacter: dto.favoriteCharacter, favoriteCastId: dto.favoriteCastId }, item.rewatchActiveId || '');
+    if (dto.scope === 'through') return this.watch(ownerId, id, { season: dto.season!, episode: dto.episode!, watched: true, stars: dto.stars, feeling: dto.feeling, feelings: dto.feelings, favoriteCharacters: dto.favoriteCharacters, favoriteCharacter: dto.favoriteCharacter, favoriteCastId: dto.favoriteCastId }, item.rewatchActiveId || '');
     return this.list(ownerId, id);
   }
   async unwatchMany(ownerId: string, id: string, dto: BulkUnwatchDto, expectedViewing?: string) {
@@ -218,7 +220,7 @@ export class EpisodesService implements OnModuleInit {
     if (dto.scope === 'season' && !await this.seasons.exists({ catalogId: item.catalogId, number: dto.season })) throw new NotFoundException('Temporada não encontrada.');
     await this.progress.deleteMany({ itemId: viewingProgressId(item), ...(dto.scope === 'season' ? { season: dto.season } : {}) });
     const remaining = await this.progress.exists({ itemId: viewingProgressId(item) });
-    if (!item.rewatchActiveId) await this.connection.collection('library_items').updateOne({ _id: item._id, ownerId: new Types.ObjectId(ownerId) }, { $set: { status: remaining ? 'active' : 'planned', completedOn: null, completedAt: null, stars: 0, feeling: '', favoriteCharacter: '', ...emptyVoteIdentity }, $unset: { episodesCompletedAt: '' } });
+    if (!item.rewatchActiveId) await this.connection.collection('library_items').updateOne({ _id: item._id, ownerId: new Types.ObjectId(ownerId) }, { $set: { status: remaining ? 'active' : 'planned', completedOn: null, completedAt: null, stars: 0, feeling: '', feelings: [], ...emptyVoteIdentity }, $unset: { episodesCompletedAt: '' } });
     await recordPrivateActivity(this.connection,item as any,'episodes-unwatched');
     return this.list(ownerId, id);
   }
@@ -231,13 +233,12 @@ export class EpisodesService implements OnModuleInit {
     const filter = { itemId: viewingProgressId(item), season: dto.season, episode: dto.episode };
     if (dto.watched) {
       const previous = await this.progress.findOne(filter).lean().exec();
-      const identity = dto.favoriteCharacter === undefined ? {} : previous?.favoriteActorId && dto.favoriteCharacter.trim() === previous.favoriteCharacter && (!dto.favoriteCastId || dto.favoriteCastId === previous.favoriteCastId)
-        ? { favoriteCastId: previous.favoriteCastId, favoriteActorId: previous.favoriteActorId, favoriteActorName: previous.favoriteActorName, favoriteActorPhoto: previous.favoriteActorPhoto }
-        : await voteIdentity(this.connection, item.catalogId, dto.favoriteCharacter.trim(), dto.favoriteCastId, dto.season, dto.episode);
+      const identity = dto.favoriteCharacters === undefined && dto.favoriteCharacter == null
+        ? {} : await voteFields(this.connection, item.catalogId, dto, previous ?? undefined, dto.season, dto.episode);
       try { await this.progress.updateOne(filter, { $setOnInsert: { ...filter, watchedAt: dto.watchedDateUnknown ? null : new Date(), recordedAt: new Date(), watchedDateUnknown: dto.watchedDateUnknown || false, watchOrigin: 'individual' } }, { upsert: true }); }
       catch (error) { if ((error as { code?: number }).code !== 11000) throw error; }
       // Reavaliar sem escolha explícita preserva a data; desconhecida nunca recebe hoje por fallback.
-      const review = { ...identity, ...(dto.watchedDateUnknown !== undefined ? { watchedDateUnknown: dto.watchedDateUnknown, watchedAt: dto.watchedDateUnknown ? null : previous?.watchedAt || new Date() } : {}), ...(dto.stars !== undefined ? { stars: dto.stars } : {}), ...(dto.feeling !== undefined ? { feeling: dto.feeling } : {}), ...(dto.favoriteCharacter !== undefined ? { favoriteCharacter: dto.favoriteCharacter.trim() } : {}) };
+      const review = { ...identity, ...(dto.watchedDateUnknown !== undefined ? { watchedDateUnknown: dto.watchedDateUnknown, watchedAt: dto.watchedDateUnknown ? null : previous?.watchedAt || new Date() } : {}), ...(dto.stars !== undefined ? { stars: dto.stars } : {}), ...(dto.feelings !== undefined || dto.feeling != null ? feelingFields(dto) : {}) };
       if (Object.keys(review).length) await this.progress.updateOne(filter, { $set: review }, { runValidators: true });
       if (!item.rewatchActiveId) {
       const changed = await this.connection.collection('library_items').updateOne({ _id: item._id, status: 'planned' }, { $set: { status: 'active', updatedAt: new Date() } });
@@ -264,7 +265,7 @@ class EpisodesController {
     return owner;
   }
   @Post('unwatch-many') async unwatchMany(@Req() request: Request, @Param('id') id: string, @Body() dto: BulkUnwatchDto) { return this.service.unwatchMany(await this.owner(request), id, dto, request.get('X-Viewing-Id') || ''); }
-  @ApiOperation({ summary: 'Marcar episódios em lote', description: 'watchedDateUnknown=true registra novos episódios sem data de consumo; registros existentes preservam sua data. Contam para acompanhamento, tempo e XP, sem metas diárias.' })
+  @ApiOperation({ summary: 'Marcar episódios em lote', description: 'watchedDateUnknown=true registra novos episódios sem data de consumo; registros existentes preservam sua data. Contam para acompanhamento, tempo e XP, sem metas diárias. Em season, favoritos não vazios substituem os votos de cada episódio lançado e [] mantém os votos. Em through, os votos valem apenas para o episódio alvo. Em series, os votos são ignorados.' })
   @Post('watch-many') async watchMany(@Req() request: Request, @Param('id') id: string, @Body() dto: BulkWatchDto) { return this.service.watchMany(await this.owner(request), id, dto, request.get('X-Viewing-Id') || ''); }
   @Post('complete') async complete(@Req() request: Request, @Param('id') id: string) { return this.service.complete(await this.owner(request), id, request.get('X-Viewing-Id') || ''); }
   @Get() async list(@Req() request: Request, @Param('id') id: string) { return this.service.list(await this.owner(request), id); }

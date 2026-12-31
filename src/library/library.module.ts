@@ -1,3 +1,4 @@
+import { feelingFields, reviewFeelings } from './review-feelings';
 import { finishedSeries, type SeriesLifecycle } from './series-completion';
 import { markXpDirty } from '../progression/progression-queue';
 import { recordSocialActivity } from '../social/social-store';
@@ -6,7 +7,7 @@ import { CommunityService } from '../community/community.service';
 import { RewatchModule, RewatchService, RewatchDto, viewingProgressId, type Viewing } from '../rewatches/rewatches.module';
 import { gameStatusEvent, type GameStatusEvent } from './game-status-event';
 import { ApiProperty, ApiTags, ApiCookieAuth, ApiOperation, ApiQuery, ApiOkResponse, ApiResponse } from '@nestjs/swagger';
-import { voteIdentity, emptyVoteIdentity } from './vote-identity';
+import { ReviewChoicesDto, voteFields, emptyVoteIdentity, publicVotes, voteSchema, type SavedVote, savedVotes } from './vote-identity';
 import { snapshot } from './ranking-snapshot';
 import { compareRankingVisit } from './ranking-visits';
 
@@ -50,6 +51,8 @@ class LibraryItem {
   @Prop({ type: Date }) episodesCompletedAt?: Date;
   @Prop({ default: 0, min: 0, max: 5 }) stars!: number;
   @Prop({ default: '' }) feeling!: string;
+  @Prop({ type: [String], default: undefined }) feelings?: string[];
+  @Prop({ type: [voteSchema], default: undefined }) favoriteCharacters?: SavedVote[];
   @Prop({ default: '', maxlength: 100 }) favoriteCharacter!: string;
   @Prop({ default: '' }) favoriteCastId!: string;
   @Prop({ default: '' }) favoriteActorId!: string;
@@ -157,7 +160,7 @@ class GameStatusHistoryQuery {
   @ApiProperty({ type: String, format: 'uuid', required: false, description: 'Cursor retornado em nextBefore. Até 30 eventos por página, mais recentes primeiro.' })
   @IsOptional() @IsUUID() before?: string;
 }
-class ItemDto {
+class ItemDto extends ReviewChoicesDto {
   @ApiProperty({ type: String, required: false, description: 'ID da repetição ativa ou original. Obrigatório para editar uma repetição em andamento; uma aba com visualização diferente recebe 409.' })
   @ValidateIf((_object, value) => value !== undefined) @Matches(/^(original|[a-f0-9]{24})$/i) viewingId?: string;
   @ApiProperty({ required: false, enum: ['none', 'high', 'medium', 'low'], description: 'Prioridade do backlog. Ausente preserva na edição; no cadastro usa none.' })
@@ -183,12 +186,6 @@ class ItemDto {
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) completedOn?: string;
   @ApiProperty({ type: Number, required: false, minimum: 0, maximum: 5 })
   @IsOptional() @IsInt() @Min(0) @Max(5) stars?: number;
-  @ApiProperty({ type: String, required: false, enum: ['', 'loved', 'liked', 'neutral', 'disliked', 'scared', 'happy', 'amused', 'sad', 'surprised', 'excited', 'moved', 'bored'] })
-  @IsOptional() @IsIn(['', 'loved', 'liked', 'neutral', 'disliked', 'scared', 'happy', 'amused', 'sad', 'surprised', 'excited', 'moved', 'bored']) feeling?: string;
-  @ApiProperty({ type: String, required: false, maxLength: 100 })
-  @IsOptional() @IsString() @MaxLength(100) favoriteCharacter?: string;
-  @ApiProperty({ type: String, required: false, maxLength: 500 })
-  @IsOptional() @IsString() @MaxLength(500) favoriteCastId?: string;
   @ApiProperty({ type: String, required: false, maxLength: 117, description: 'Referência opcional. Livros usam googlebooks:book:<volumeId>; sem referência, cadastro manual. Metadados são resolvidos no servidor.' })
   @IsOptional() @IsString() @MaxLength(117) catalogId?: string;
 }
@@ -209,7 +206,7 @@ export class LibraryService implements OnModuleInit {
   }
   private async completion(dto: ItemDto, previous?: LibraryItem, catalogId?: string) {
     // A nota geral de séries pode existir durante o acompanhamento e não se perde ao editar seus dados.
-    if (dto.status !== 'completed') return { watchedDateUnknown: false, ...emptyVoteIdentity, completedOn: null, completedAt: null, stars: (previous?.kind || dto.kind) === 'series' ? previous?.stars || 0 : 0, feeling: '', favoriteCharacter: '' };
+    if (dto.status !== 'completed') return { watchedDateUnknown: false, ...emptyVoteIdentity, completedOn: null, completedAt: null, stars: (previous?.kind || dto.kind) === 'series' ? previous?.stars || 0 : 0, feeling: '', feelings: [] };
     const now = new Date();
     // A data de cadastro continua em completedAt; ausência de data de consumo é explícita.
     if (dto.watchedDateUnknown === true && dto.completedOn) throw new BadRequestException('Escolha uma data ou Não sei a data.');
@@ -218,11 +215,8 @@ export class LibraryService implements OnModuleInit {
     const completedOn = watchedDateUnknown ? null : dto.completedOn || previous?.completedOn || now.toISOString().slice(0, 10);
     const date = new Date(completedOn + 'T00:00:00Z');
     if (!watchedDateUnknown && (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== completedOn || completedOn > new Date(now.getTime() + 14 * 3600000).toISOString().slice(0, 10))) throw new BadRequestException('Informe uma data de conclusão válida, sem ser no futuro.');
-    const name = (dto.favoriteCharacter ?? previous?.favoriteCharacter ?? '').trim();
-    const identity = (!dto.favoriteCastId || dto.favoriteCastId === previous?.favoriteCastId) && name === previous?.favoriteCharacter && previous?.favoriteActorId
-      ? { favoriteCastId: previous.favoriteCastId, favoriteActorId: previous.favoriteActorId, favoriteActorName: previous.favoriteActorName, favoriteActorPhoto: previous.favoriteActorPhoto }
-      : await voteIdentity(this.connection, catalogId || previous?.catalogId, name, dto.favoriteCastId);
-    return { ...identity, watchedDateUnknown, completedOn, completedAt: previous?.completedAt || now, stars: dto.stars ?? previous?.stars ?? 0, feeling: dto.feeling ?? previous?.feeling ?? '', favoriteCharacter: (dto.favoriteCharacter ?? previous?.favoriteCharacter ?? '').trim() };
+    const identity = await voteFields(this.connection, catalogId || previous?.catalogId, dto, previous);
+    return { ...identity, watchedDateUnknown, completedOn, completedAt: previous?.completedAt || now, stars: dto.stars ?? previous?.stars ?? 0, ...feelingFields(dto, previous) };
   }
   private async owned(ownerId: string, id: string) {
     const item = await this.items.findOne({ _id: this.id(id), ownerId }).exec();
@@ -232,12 +226,12 @@ export class LibraryService implements OnModuleInit {
   async community(ownerId: string, id: string, before?: string) {
     const item = await this.owned(ownerId, id);
     const page = await this.communityService.list(ownerId, id, before);
-    const votes = await this.items.find({ catalogKey: item.catalogKey, status: 'completed', favoriteCharacter: { $nin: ['', null] } }).select('ownerId favoriteCharacter').lean().exec();
+    const votes = await this.items.find({ catalogKey: item.catalogKey, status: 'completed', favoriteCharacter: { $nin: ['', null] } }).select('ownerId favoriteCharacter favoriteCharacters').lean().exec();
     const tallies = new Map<string, { name: string; owners: Set<string> }>();
-    for (const vote of votes) {
+    for (const review of votes) for (const vote of savedVotes(review)) {
       const name = vote.favoriteCharacter?.trim(); if (!name) continue;
       const key = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR').replace(/\s+/g, ' ');
-      const tally = tallies.get(key) || { name, owners: new Set<string>() }; tally.owners.add(vote.ownerId.toString()); tallies.set(key, tally);
+      const tally = tallies.get(key) || { name, owners: new Set<string>() }; tally.owners.add(review.ownerId.toString()); tallies.set(key, tally);
     }
     return { ...page, votes: [...tallies.values()].map(tally => ({ name: tally.name, count: tally.owners.size })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 10) };
   }
@@ -339,7 +333,7 @@ export class LibraryService implements OnModuleInit {
     }));
     return { sections };
   }
-  private publicItem(item: HydratedDocument<LibraryItem> & { updatedAt?: Date }) { return { steamImportAppId: item.kind === 'game' ? item.steamImportAppId : undefined, lastWatchedAt: !item.watchedDateUnknown && ['movie', 'series'].includes(item.kind) && item.status === 'completed' ? (item.completedOn && item.completedOn !== item.completedAt?.toISOString().slice(0, 10) ? new Date(item.completedOn + 'T00:00:00Z') : item.completedAt) : undefined, id: item._id.toString(), rewatchWanted: Boolean(item.rewatchWanted), rewatching: Boolean(item.rewatchActiveId), rewatchActiveId: item.rewatchActiveId || null, rewatchCount: item.rewatches?.length || 0, watchedBefore: Boolean(item.rewatches?.length), priority: item.priority || 'none', parentGameCatalogId: item.kind === 'game' ? item.parentGameCatalogId : undefined, platform: item.kind === 'game' ? item.platform || '' : undefined, playtimeMinutes: item.kind === 'game' ? item.playtimeMinutes || 0 : undefined, lastPlayedOn: item.kind === 'game' ? item.lastPlayedOn || null : undefined, title: item.title, originalTitle: item.originalTitle, kind: item.kind, status: item.rewatchActiveId ? 'active' : item.kind === 'movie' && item.status === 'active' ? 'planned' : item.status, archived: Boolean(item.archived), abandoned: Boolean(item.abandoned), watchedDateUnknown: Boolean(item.watchedDateUnknown), completedOn: item.completedOn, completedAt: item.completedAt, episodesCompletedAt: item.episodesCompletedAt, stars: item.stars || 0, feeling: item.feeling || '', favoriteCharacter: item.favoriteCharacter || '', favoriteCastId: item.favoriteCastId || '', notes: item.notes, updatedAt: item.updatedAt, genres: item.genres || [], catalogId: item.catalogId, coverUrl: item.coverUrl, year: item.year, runtime: item.runtime, productionCompanies: item.productionCompanies, releaseDate: item.releaseDate, unreleased: item.unreleased, overview: item.overview, sourceUrl: item.sourceUrl, ...(item.kind === 'book' ? { authors: item.authors || [], publisher: item.publisher || '', isbn: item.isbn || '', language: item.language || '' } : {}) }; }
+  private publicItem(item: HydratedDocument<LibraryItem> & { updatedAt?: Date }) { return { steamImportAppId: item.kind === 'game' ? item.steamImportAppId : undefined, lastWatchedAt: !item.watchedDateUnknown && ['movie', 'series'].includes(item.kind) && item.status === 'completed' ? (item.completedOn && item.completedOn !== item.completedAt?.toISOString().slice(0, 10) ? new Date(item.completedOn + 'T00:00:00Z') : item.completedAt) : undefined, id: item._id.toString(), rewatchWanted: Boolean(item.rewatchWanted), rewatching: Boolean(item.rewatchActiveId), rewatchActiveId: item.rewatchActiveId || null, rewatchCount: item.rewatches?.length || 0, watchedBefore: Boolean(item.rewatches?.length), priority: item.priority || 'none', parentGameCatalogId: item.kind === 'game' ? item.parentGameCatalogId : undefined, platform: item.kind === 'game' ? item.platform || '' : undefined, playtimeMinutes: item.kind === 'game' ? item.playtimeMinutes || 0 : undefined, lastPlayedOn: item.kind === 'game' ? item.lastPlayedOn || null : undefined, title: item.title, originalTitle: item.originalTitle, kind: item.kind, status: item.rewatchActiveId ? 'active' : item.kind === 'movie' && item.status === 'active' ? 'planned' : item.status, archived: Boolean(item.archived), abandoned: Boolean(item.abandoned), watchedDateUnknown: Boolean(item.watchedDateUnknown), completedOn: item.completedOn, completedAt: item.completedAt, episodesCompletedAt: item.episodesCompletedAt, stars: item.stars || 0, feeling: item.feeling || '', feelings: reviewFeelings(item), favoriteCharacters: publicVotes(item), favoriteCharacter: item.favoriteCharacter || '', favoriteCastId: item.favoriteCastId || '', notes: item.notes, updatedAt: item.updatedAt, genres: item.genres || [], catalogId: item.catalogId, coverUrl: item.coverUrl, year: item.year, runtime: item.runtime, productionCompanies: item.productionCompanies, releaseDate: item.releaseDate, unreleased: item.unreleased, overview: item.overview, sourceUrl: item.sourceUrl, ...(item.kind === 'book' ? { authors: item.authors || [], publisher: item.publisher || '', isbn: item.isbn || '', language: item.language || '' } : {}) }; }
   private id(value: string) { if (!/^[a-f0-9]{24}$/i.test(value)) throw new BadRequestException('Item inválido.'); return value; }
   async list(ownerId: string) {
     const items = await this.items.find({ ownerId }, { gameSessions: 0, gameStatusHistory: 0 }).sort({ updatedAt: -1, _id: -1 }).exec();
@@ -491,22 +485,33 @@ export class LibraryService implements OnModuleInit {
     const items = await this.items.find({ ownerId }, { gameSessions: 0, gameStatusHistory: 0 }).lean().exec();
     const series = items.filter(item => item.kind === 'series');
     const [rows, seasons] = await Promise.all([
-      this.connection.collection('episode_progress').find({ itemId: { $in: series.map(item => item._id) } }).toArray(),
+      this.connection.collection<Partial<SavedVote> & { favoriteCharacters?: SavedVote[]; itemId: Types.ObjectId; season: number; episode: number; feeling?: string; feelings?: string[] }>('episode_progress').find({ itemId: { $in: series.map(item => item._id) } }).toArray(),
       this.connection.collection('series_seasons').find({ catalogId: { $in: series.map(item => item.catalogId).filter(Boolean) } }).toArray(),
     ]);
     let minutes = 0, missing = 0;
     const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
     const characters = new Map<string, { name: string; itemId: string; title: string; count: number }>();
     const votes: import('./actor-votes').Vote[] = [];
-    const addVote = (item: typeof items[number], name?: string, season?: number, episode?: number, identity?: { favoriteActorId?: string; favoriteActorName?: string; favoriteActorPhoto?: string }) => {
-      if (!name?.trim()) return;
-      votes.push({ ...identity, itemId: item._id.toString(), title: item.title, catalogId: item.catalogId, kind: item.kind, name, season, episode });
-      const key = (item.catalogId || item._id.toString()) + ':' + normalize(name);
-      const vote = characters.get(key) || { name: name.trim(), itemId: item._id.toString(), title: item.title, count: 0 };
-      vote.count++; characters.set(key, vote);
+    const seriesById = new Map(series.map(item => [item._id.toString(), item]));
+    const addVotes = (item: typeof items[number], choices: SavedVote[], season?: number, episode?: number) => {
+      const seen = new Set<string>();
+      for (const choice of choices) {
+        const name = choice.favoriteCharacter.trim();
+        votes.push({ ...choice, itemId: item._id.toString(), title: item.title, catalogId: item.catalogId, kind: item.kind, name, season, episode });
+        // Dois atores do mesmo personagem contam separadamente para o elenco, mas só uma vez para o papel.
+        const key = (item.catalogId || item._id.toString()) + ':' + normalize(name);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const vote = characters.get(key) || { name, itemId: item._id.toString(), title: item.title, count: 0 };
+        vote.count++;
+        characters.set(key, vote);
+      }
     };
-    for (const item of items.filter(item => ['movie', 'series'].includes(item.kind) && item.status === 'completed')) addVote(item, item.favoriteCharacter, undefined, undefined, item);
-    for (const row of rows) { const item = series.find(item => item._id.toString() === row.itemId.toString()); if (item) addVote(item, row.favoriteCharacter, row.season, row.episode, { favoriteActorId: row.favoriteActorId, favoriteActorName: row.favoriteActorName, favoriteActorPhoto: row.favoriteActorPhoto }); }
+    for (const item of items.filter(item => ['movie', 'series'].includes(item.kind) && item.status === 'completed')) addVotes(item, savedVotes(item));
+    for (const row of rows) {
+      const item = seriesById.get(row.itemId.toString());
+      if (item) addVotes(item, savedVotes(row), row.season, row.episode);
+    }
     const genres = (selected: typeof items) => {
       const counts = new Map<string, { name: string; count: number }>();
       for (const item of selected) for (const key of new Set((item.genres || []).map(normalize).filter(Boolean))) {
@@ -537,8 +542,24 @@ export class LibraryService implements OnModuleInit {
       const source = feelingSources.get(key) || { itemId: item._id.toString(), title: item.title, kind: item.kind, feeling, count: 0 };
       source.count++; feelingSources.set(key, source);
     };
-    for (const item of items.filter(item => item.kind === 'movie' && item.status === 'completed')) addFeeling(item, item.feeling);
-    for (const row of rows) { const item = series.find(item => item._id.toString() === row.itemId.toString()); if (item) addFeeling(item, row.feeling); }
+    for (const item of items.filter(item => item.kind === 'movie' && item.status === 'completed')) {
+      for (const feeling of reviewFeelings(item)) addFeeling(item, feeling);
+    }
+    const seriesVotes = new Map<string, { ratedEpisodes: number; counts: Map<string, number> }>();
+    for (const row of rows) {
+      const id = row.itemId.toString();
+      const item = seriesById.get(id);
+      const selected = reviewFeelings({ feelings: row.feelings, feeling: row.feeling });
+      if (!item || !selected.length) continue;
+      // Cada emoção ganha um voto, mas o episódio avaliado conta uma única vez.
+      const votes = seriesVotes.get(id) ?? { ratedEpisodes: 0, counts: new Map<string, number>() };
+      votes.ratedEpisodes++;
+      for (const feeling of selected) {
+        addFeeling(item, feeling);
+        votes.counts.set(feeling, (votes.counts.get(feeling) || 0) + 1);
+      }
+      seriesVotes.set(id, votes);
+    }
     const preferences = {
       watchedMovieCompanies: countCompanies('movie', true),
       watchedSeriesCompanies: countCompanies('series', true),
@@ -553,12 +574,11 @@ export class LibraryService implements OnModuleInit {
       characters: [...characters.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
       addedGenres: genres(items.filter(item => item.kind !== 'book')),
       watchedGenres: genres(items.filter(item => item.kind === 'movie' ? item.status === 'completed' : item.kind === 'series' && (item.status === 'completed' || watchedSeriesIds.has(item._id.toString())))),
-      seriesFeelings: series.map(item => {
-        const counts = new Map<string, number>();
-        for (const row of rows.filter(row => row.itemId.toString() === item._id.toString())) if (row.feeling) counts.set(row.feeling, (counts.get(row.feeling) || 0) + 1);
+      seriesFeelings: [...seriesVotes].map(([itemId, { counts, ratedEpisodes }]) => {
+        const item = seriesById.get(itemId)!;
         const max = Math.max(0, ...counts.values());
-        return { itemId: item._id.toString(), title: item.title, feelings: [...counts].filter(([, count]) => count === max).map(([feeling, count]) => ({ feeling, count })), ratedEpisodes: [...counts.values()].reduce((a, b) => a + b, 0) };
-      }).filter(item => item.ratedEpisodes > 0).sort((a, b) => b.ratedEpisodes - a.ratedEpisodes || a.title.localeCompare(b.title)),
+        return { itemId: item._id.toString(), title: item.title, feelings: [...counts].filter(([, count]) => count === max).map(([feeling, count]) => ({ feeling, count })), ratedEpisodes };
+      }).sort((a, b) => b.ratedEpisodes - a.ratedEpisodes || a.title.localeCompare(b.title)),
     };
     const bySeries = series.map(item => {
       const watched = rows.filter(row => row.itemId.toString() === item._id.toString());

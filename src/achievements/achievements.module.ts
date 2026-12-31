@@ -25,7 +25,7 @@ class CelebrationDto {
 }
 type Award = { ownerId: Types.ObjectId; key: string; unlockedAt: Date; celebratedAt?: Date; evidence?: string[] };
 type Profile = { ownerId: Types.ObjectId; selectedId?: string | null; timeZone?: string; peaks?: Partial<Record<AchievementMetric, number>> };
-type ReviewFields = { feeling?: string; favoriteCharacter?: string; favoriteActorId?: string; favoriteActorName?: string };
+type ReviewFields = { feeling?: string; feelings?: string[]; favoriteCharacters?: import('./achievement-rules').AchievementFavorite[]; favoriteCharacter?: string; favoriteActorId?: string; favoriteActorName?: string };
 type Item = ReviewFields & { _id: Types.ObjectId; kind: string; status: string; title: string; year?: string; catalogId?: string; catalogKey?: string; stars?: number; platform?: string; playtimeMinutes?: number };
 type Episode = ReviewFields & { itemId: Types.ObjectId; season: number; episode: number; watchedAt: Date; watchOrigin?: string };
 type Season = { catalogId: string; number: number; total: number; loaded: boolean; episodes: { number: number; airDate?: string }[] };
@@ -91,7 +91,7 @@ export class AchievementsService implements OnModuleInit {
   private async metrics(ownerId: Types.ObjectId, timeZone: string) {
     // Leituras locais e projeções pequenas: desbloquear conquistas nunca chama TMDB, Books ou S3.
     const [items, copies] = await Promise.all([
-      this.connection.collection<Item>('library_items').find({ ownerId }, { projection: { kind: 1, status: 1, title: 1, year: 1, catalogId: 1, catalogKey: 1, stars: 1, platform: 1, playtimeMinutes: 1, feeling: 1, favoriteCharacter: 1, favoriteActorId: 1, favoriteActorName: 1 } }).toArray(),
+      this.connection.collection<Item>('library_items').find({ ownerId }, { projection: { kind: 1, status: 1, title: 1, year: 1, catalogId: 1, catalogKey: 1, stars: 1, platform: 1, playtimeMinutes: 1, feeling: 1, feelings: 1, favoriteCharacters: 1, favoriteCharacter: 1, favoriteActorId: 1, favoriteActorName: 1 } }).toArray(),
       this.connection.collection<{ title: string }>('collector_copies').find({ ownerId }, { projection: { title: 1 } }).toArray(),
     ]);
     const distinct = (rows: Item[]) => new Set(rows.map(item => item.catalogId || item.catalogKey || `${item.title.trim().toLowerCase()}:${item.year || ''}`)).size;
@@ -99,7 +99,7 @@ export class AchievementsService implements OnModuleInit {
     const movies = items.filter(item => item.kind === 'movie' && item.status === 'completed');
     const series = items.filter(item => item.kind === 'series' && item.catalogId?.startsWith('tmdb:series:'));
     const [progress, seasons] = series.length ? await Promise.all([
-      this.connection.collection<Episode>('episode_progress').find({ itemId: { $in: series.map(item => item._id) }, season: { $gt: 0 } }, { projection: { itemId: 1, season: 1, episode: 1, watchedAt: 1, watchOrigin: 1, feeling: 1, favoriteCharacter: 1, favoriteActorId: 1, favoriteActorName: 1 } }).toArray(),
+      this.connection.collection<Episode>('episode_progress').find({ itemId: { $in: series.map(item => item._id) }, season: { $gt: 0 } }, { projection: { itemId: 1, season: 1, episode: 1, watchedAt: 1, watchOrigin: 1, feeling: 1, feelings: 1, favoriteCharacters: 1, favoriteCharacter: 1, favoriteActorId: 1, favoriteActorName: 1 } }).toArray(),
       this.connection.collection<Season>('series_seasons').find({ catalogId: { $in: series.map(item => item.catalogId!) }, number: { $gt: 0 }, loaded: true }, { projection: { catalogId: 1, number: 1, total: 1, loaded: 1, 'episodes.number': 1, 'episodes.airDate': 1 } }).toArray(),
     ]) : [[], []];
     const catalogs = new Map(series.map(item => [item._id.toString(), item.catalogId!]));

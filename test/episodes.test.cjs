@@ -26,9 +26,18 @@ test('episode imports, local tracking, refresh, idempotency and account isolatio
  const mark={season:1,episode:1,watched:true,stars:4,feeling:'scared',favoriteCharacter:'Walter'};
  r=await call(path,'PATCH',mark,a);assert.equal(r.status,200);data=await r.json();const watchedAt=data.seasons[1].episodes[0].watchedAt;assert.ok(watchedAt);assert.equal(data.seasons[1].episodes[1].watchedAt,null);
  assert.equal(data.seasons[1].episodes[0].stars,4);assert.equal(data.seasons[1].episodes[0].feeling,'scared');assert.equal(data.seasons[1].episodes[0].favoriteCharacter,'Walter');assert.deepEqual(data.seasons[1].episodes[0].votes,[{name:'Walter',count:1}]);
+ data=await (await call(path,'PATCH',{...mark,feelings:['scared','happy']},a)).json();
+ assert.deepEqual(data.seasons[1].episodes[0].feelings,['scared','happy']);
  assert.equal((await call(path,'PATCH',{...mark,stars:6},a)).status,400);
  assert.equal((await call(path,'PATCH',{...mark,feeling:'invalid'},a)).status,400);
  assert.equal((await call(path,'PATCH',{...mark,favoriteCharacter:'x'.repeat(101)},a)).status,400);
+ const favoriteCharacters=[{favoriteCharacter:'Walter'},{favoriteCharacter:'Jesse'}];
+ data=await (await call(path,'PATCH',{...mark,favoriteCharacters},a)).json();
+ assert.deepEqual(data.seasons[1].episodes[0].votes,[{name:'Jesse',count:1},{name:'Walter',count:1}]);
+ assert.deepEqual(data.seasons[1].episodes[0].favoriteCharacters.map(v=>v.favoriteCharacter),['Walter','Jesse']);
+ data=await (await call(path,'PATCH',{...mark,favoriteCharacters:[]},a)).json();
+ assert.deepEqual(data.seasons[1].episodes[0].votes,[]);
+ assert.equal((await call(path,'PATCH',mark,a)).status,200);
  const cards=(await (await call('/library','GET',undefined,a)).json()).items;assert.equal(cards[0].episodeProgress.next.season,1);assert.equal(cards[0].episodeProgress.next.episode,2);assert.equal(cards[0].episodeProgress.watched,1);
  const others=(await (await call('/library','GET',undefined,b)).json()).items;assert.equal(others[0].episodeProgress.next.episode,1);assert.equal(others[0].episodeProgress.watched,0);
  await Promise.all([call(path,'PATCH',mark,a),call(path,'PATCH',mark,a)]);assert.equal(await db.collection('episode_progress').countDocuments(),1);

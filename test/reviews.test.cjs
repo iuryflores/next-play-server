@@ -24,7 +24,14 @@ test('completion dates, ratings, votes and comments with membership authorizatio
  const originalTime=item.completedAt;
  r=await call(`/library/${first.id}`,'PATCH',{...payload,status:'completed',completedOn:'2020-02-29',stars:4},a);
  assert.equal(r.status,200); item=(await r.json()).item;assert.equal(item.completedOn,'2020-02-29');assert.equal(item.completedAt,originalTime);assert.equal(item.feeling,'loved');
- for(const extra of [{completedOn:'2025-02-30'},{completedOn:'2099-01-01'},{stars:6},{stars:2.5},{feeling:'invalid'},{favoriteCharacter:'x'.repeat(101)}]) assert.equal((await call(`/library/${first.id}`,'PATCH',{...payload,status:'completed',...extra},a)).status,400);
+ assert.deepEqual(item.feelings,['loved']);
+ // Uma edição sem emoções preserva as escolhas. Uma lista vazia remove todas.
+ const editFeelings=async extra=>(await (await call(`/library/${first.id}`,'PATCH',{...payload,status:'completed',...extra},a)).json()).item;
+ assert.deepEqual((await editFeelings({feelings:['happy','loved']})).feelings,['happy','loved']);
+ assert.deepEqual((await editFeelings({})).feelings,['happy','loved']);
+ const cleared=await editFeelings({feelings:[]});
+ assert.deepEqual(cleared.feelings,[]);assert.equal(cleared.feeling,'');
+ for(const extra of [{feelings:['happy','happy']},{feelings:['invalid']},{feelings:'happy'},{completedOn:'2025-02-30'},{completedOn:'2099-01-01'},{stars:6},{stars:2.5},{feeling:'invalid'},{favoriteCharacter:'x'.repeat(101)}]) assert.equal((await call(`/library/${first.id}`,'PATCH',{...payload,status:'completed',...extra},a)).status,400);
  await call(`/library/${second.id}`,'PATCH',{...payload,status:'completed',favoriteCharacter:'neo'},b);
  r=await call(`/library/${first.id}/community`,'GET',undefined,a);assert.equal(r.status,200);assert.equal((await r.json()).votes[0].count,2);
  assert.equal((await call(`/library/${first.id}/comments`,'POST',{text:'Gostei muito!'},a)).status,204);

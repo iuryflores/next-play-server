@@ -65,19 +65,27 @@ export function continuousLevel(targets: number[], current: number) {
   return { progressionLevel, cycleStars: current > 0 && remainder === 0 ? 5 : remainder / last, nextLevelTarget: cycle * (progressionLevel + 1) };
 }
 
-export type AchievementReview = { key: string; scope: string; label: string; feeling?: string; favoriteActorId?: string; favoriteActorName?: string; favoriteCharacter?: string };
+export type AchievementFavorite = { favoriteCharacter?: string; favoriteActorId?: string; favoriteActorName?: string };
+export type AchievementReview = AchievementFavorite & { favoriteCharacters?: AchievementFavorite[]; key: string; scope: string; label: string; feeling?: string; feelings?: string[] };
 export function reviewMilestones(reviews: AchievementReview[]) {
   // A identidade da avaliação evita somar edições; personagens homônimos de obras diferentes não se misturam.
   const rows = [...new Map(reviews.map(row => [row.key, row])).values()];
   const groups = (identity: (row: AchievementReview) => string, label: (row: AchievementReview) => string) => {
     const grouped = new Map<string, string[]>();
-    for (const row of rows) {
-      const key = identity(row);
-      if (key) grouped.set(key, [...(grouped.get(key) || []), `${label(row)} — ${row.label}`]);
+    for (const review of rows) {
+      // Conquistas exigem avaliações distintas mesmo quando o mesmo ator interpreta vários papéis.
+      const seen = new Set<string>();
+      for (const choice of review.favoriteCharacters ?? [review]) {
+        const row = { key: review.key, scope: review.scope, label: review.label, ...choice };
+        const key = identity(row);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        grouped.set(key, [...(grouped.get(key) || []), `${label(row)} — ${row.label}`]);
+      }
     }
     return [...grouped.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))[0]?.[1] || [];
   };
-  const loved = rows.filter(row => row.feeling === 'loved').map(row => `Amei — ${row.label}`);
+  const loved = rows.filter(row => (row.feelings?.includes('loved') ?? row.feeling === 'loved')).map(row => `Amei — ${row.label}`);
   // IDs de atores são validados ao salvar a avaliação; nomes livres não comprovam a mesma pessoa.
   const favoriteActor = groups(row => row.favoriteActorId?.trim() || '', row => row.favoriteActorName || row.favoriteActorId!);
   const favoriteCharacter = groups(row => {
